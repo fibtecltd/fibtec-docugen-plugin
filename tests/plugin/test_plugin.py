@@ -155,3 +155,87 @@ def test_skills_contain_no_urls_and_no_instruction_to_reach_outside() -> None:
         assert not re.search(r"https?://", text), f"{path.parent.name}: a URL in a skill"
         for banned in ("curl ", "wget ", "pip install", "npm install", "git push", "ssh ", "sudo "):
             assert banned not in text, f"{path.parent.name}: '{banned}'"
+
+
+# ── what the writer may claim about its own documents ────────────────────────────────────────────
+# The generator must not claim what it does not check: about 40% of claim-like sentences in a generated set carried no citation, and
+# nothing checks that the text is accurate. The rules are in the "Be grounded" section; these tests hold the rules, and hold the skill
+# itself to them (it must not say the things it tells the writer not to say).
+
+SESSION_SKILL = ROOT / "skills" / "docugen-session" / "SKILL.md"
+
+# The rules the section must state, each by what it makes the writer do. Whitespace is collapsed before matching: a line break is not a rule.
+GROUNDING_RULES = {
+    "cites path:line where the statement can be tied to lines": r"`path:line`.*where it can be tied to specific lines",
+    "does not say or imply that every statement is cited": r"Never say or imply that all the statements in the documents carry a citation",
+    "says what could not be determined": r'say "not determined from the source"',
+    "speaks about the documents only to say what it did": r"say only what you did: what you read, what you did not read, what you could not determine",
+    "does not vouch for the documents": (r"Do not say or imply that anyone has checked the documents against the code, that they are right, "
+                                         r"that they reflect the repository as it is now, or that they cover everything"),
+    "a clean validator run is not a check of the text": r"clean `docugen-verify` run only means the files are well formed",
+    "attributes what the project says about itself": r'Report it as "the project\'s README says \.\.\."',
+    "does not adopt the project's claims": r"never adopt it as a description of the documentation",
+    "writes docs/README.md as the index, with a title": r"`docs/README.md` is the index and the first page of every delivery\. Write it, and start it with a level-1 title",
+    "leaves the source snapshot to the pipeline": r"the pipeline adds a source snapshot block under that title",
+    "does not write, copy or edit such a block": r"Never write, copy or edit such a block",
+    "diagrams use only names that exist": r"Diagrams use only names",
+    "a use case diagram is labelled inferred": r'label it "inferred"',
+}
+# What the skill must not say, anywhere: the sentences the review found the writer copying into the documents.
+FORBIDDEN_PHRASES = ("Every statement about the code names where it comes from", "stays true")
+# The words of a claim about the documents. The skill uses plain words instead (it does not list them, so that the writer has none to copy);
+# so none may appear in the section, and one that appears anywhere in a skill must be in a sentence that forbids it.
+CLAIM_WORDS = re.compile(r"\b(?:verified|validated|accurate|correct|current|up[- ]to[- ]date|complete|true to the code)\b", re.IGNORECASE)
+UNIVERSAL_CITATION = re.compile(r"\b(?:every|each|all)\b[^.]*\b(?:statements?|claims?|sentences?)\b[^.]*\b(?:names?|cites?|cited|citations?|carr(?:y|ies)|comes? from)\b",
+                                re.IGNORECASE)
+NEGATION = re.compile(r"\b(?:not|never|cannot|no)\b", re.IGNORECASE)
+
+
+def collapsed(text: str) -> str:
+    return re.sub(r"\s+", " ", text)
+
+
+def section(text: str, heading: str) -> str:
+    found = re.search(rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", text, re.DOTALL | re.MULTILINE)
+    assert found, f"no section called {heading}"
+    return found.group(1)
+
+
+def unqualified_claims(text: str) -> list[str]:
+    """The sentences of ``text`` that make a claim about the documents (or that all their statements are cited) without forbidding it."""
+    sentences = re.split(r"(?<=[.!?])\s+", collapsed(text))
+    return [s for s in sentences if (CLAIM_WORDS.search(s) or UNIVERSAL_CITATION.search(s)) and not NEGATION.search(s)]
+
+
+def test_the_be_grounded_section_states_every_rule_the_review_asked_for() -> None:
+    body = collapsed(section(SESSION_SKILL.read_text(), "Be grounded"))
+    missing = [rule for rule, pattern in GROUNDING_RULES.items() if not re.search(pattern, body)]
+    assert not missing, missing
+
+
+@pytest.mark.parametrize("path", SKILLS, ids=lambda p: p.parent.name)
+def test_no_skill_says_what_the_review_found_the_writer_copying(path: Path) -> None:
+    text = collapsed(path.read_text())
+    for phrase in FORBIDDEN_PHRASES:
+        assert phrase.lower() not in text.lower(), phrase
+    assert not re.search(r"\bverified\b", text, re.IGNORECASE), "verified: said of the output"
+
+
+@pytest.mark.parametrize("path", SKILLS, ids=lambda p: p.parent.name)
+def test_no_skill_makes_a_claim_about_the_documents_that_it_does_not_forbid(path: Path) -> None:
+    assert unqualified_claims(path.read_text()) == []
+
+
+def test_the_be_grounded_section_does_not_list_the_words_of_a_claim() -> None:
+    """The writer is told in plain words what to avoid; a list of the words themselves is a list to copy from."""
+    assert CLAIM_WORDS.findall(section(SESSION_SKILL.read_text(), "Be grounded")) == []
+
+
+def test_the_claim_detector_finds_a_claim_and_leaves_a_prohibition_alone() -> None:
+    assert unqualified_claims("Every statement about the code names where it comes from, as `path:line`.")
+    assert unqualified_claims("Each statement cites its line. The documents are verified against the code.") == [
+        "Each statement cites its line.", "The documents are verified against the code."]
+    assert unqualified_claims("Documentation that stays true. These documents are complete and up to date.") == [
+        "These documents are complete and up to date."]
+    assert unqualified_claims("Never say that the documents are accurate. Do not claim that every statement carries a citation.") == []
+    assert unqualified_claims("Write what you read and what you could not determine.") == []

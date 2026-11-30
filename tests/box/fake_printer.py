@@ -44,7 +44,9 @@ out = values("--out")[0]
 names = values("--combined") + [value.split("=", 1)[1] for value in values("--single")]
 with open({record!r}, "w") as fh:
     json.dump({{"args": args, "env": sorted(os.environ), "cwd": os.getcwd(), "pid": os.getpid(), "pgid_is_own": os.getpgrp() == os.getpid(),
-               "in_listing": sorted(os.path.relpath(os.path.join(d, f), values("--in")[0]) for d, _, fs in os.walk(values("--in")[0]) for f in fs)}}, fh)
+               "in_listing": sorted(os.path.relpath(os.path.join(d, f), values("--in")[0]) for d, _, fs in os.walk(values("--in")[0]) for f in fs),
+               "in_markdown": {{os.path.relpath(os.path.join(d, f), values("--in")[0]): open(os.path.join(d, f), encoding="utf-8").read()
+                               for d, _, fs in os.walk(values("--in")[0]) for f in fs if f.endswith(".md")}}}}, fh)
 good = base64.b64decode({good!r})
 hostile = base64.b64decode({hostile!r})
 big = base64.b64decode({big!r})
