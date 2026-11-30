@@ -40,18 +40,21 @@ def test_a_session_that_asked_for_both_delivers_the_documents_and_their_pdfs(wor
     tool, record = make_printer(tmp_path)
     rc, lines = w.run(pdf_tool=tool)
     assert rc == 0 and lines[-1] == "STATUS: DONE"
-    assert output_line(lines).endswith(" unresolved_sources=0 pdfs=3") and output_line(lines).startswith("OUTPUT: documents=4 ")
+    # three documents of the agent's and the README the pipeline made for the source snapshot block: each has its PDF, and there is the combined one
+    assert output_line(lines).endswith(" unresolved_sources=0 pdfs=4") and output_line(lines).startswith("OUTPUT: documents=5 ")
 
     names, manifest, files = uploaded(w)
-    assert names == sorted([*DOCS, "docs/second.md", MANIFEST_PATH, "docs/pdf/documentation.pdf", "docs/pdf/index.pdf", "docs/pdf/second.pdf"])
+    assert names == sorted([*DOCS, "docs/second.md", "docs/README.md", MANIFEST_PATH, "docs/pdf/documentation.pdf", "docs/pdf/README.pdf",
+                            "docs/pdf/index.pdf", "docs/pdf/second.pdf"])
     assert files["docs/pdf/index.pdf"] == GOOD
     entries = {d["path"]: d for d in manifest["documents"]}
     assert all(entries[name]["kind"] == "pdf" for name in names if name.endswith(".pdf"))
     cited = {name: [s["path"] for s in entries[name]["sources"]] for name in names if name.endswith(".pdf")}
-    assert cited == {"docs/pdf/index.pdf": ["app/api.py", "app/models.py"],      # the sources of the document each was printed from
+    assert cited == {"docs/pdf/README.pdf": [],                                  # the pipeline's README cites nothing
+                     "docs/pdf/index.pdf": ["app/api.py", "app/models.py"],      # the sources of the document each was printed from
                      "docs/pdf/second.pdf": ["README.md"],
                      "docs/pdf/documentation.pdf": ["README.md", "app/api.py", "app/models.py"]}
-    assert [d["kind"] for d in manifest["documents"]].count("pdf") == 3
+    assert [d["kind"] for d in manifest["documents"]].count("pdf") == 4
 
     # what was uploaded is what the validators accept when PDFs were asked for, and not when they were not
     extracted = tmp_path / "delivered"
@@ -72,14 +75,14 @@ def test_a_session_that_asked_for_both_delivers_the_documents_and_their_pdfs(wor
     assert {str(p.relative_to(w.out)) for p in w.out.rglob("*") if p.is_file()} == {*DOCS, "docs/second.md"}   # nothing written in the agent's tree
 
 
-@pytest.mark.parametrize("mode, pdfs", [("each", ["docs/pdf/index.pdf"]), ("combined", ["docs/pdf/documentation.pdf"])])
+@pytest.mark.parametrize("mode, pdfs", [("each", ["docs/pdf/README.pdf", "docs/pdf/index.pdf"]), ("combined", ["docs/pdf/documentation.pdf"])])
 def test_each_and_combined_deliver_only_what_they_name(world, tmp_path: Path, mode: str, pdfs: list[str]) -> None:
     w = world()
     w.environ["DOCUGEN_PDF"] = mode
     tool, _ = make_printer(tmp_path)
     rc, lines = w.run(pdf_tool=tool)
     names, _, _ = uploaded(w)
-    assert rc == 0 and output_line(lines).endswith(" pdfs=1") and [n for n in names if n.endswith(".pdf")] == pdfs
+    assert rc == 0 and output_line(lines).endswith(f" pdfs={len(pdfs)}") and [n for n in names if n.endswith(".pdf")] == pdfs
 
 
 @pytest.mark.parametrize("setting", [None, "none", ""])
@@ -104,7 +107,7 @@ def test_a_printer_that_goes_wrong_still_delivers_the_documents(world, tmp_path:
     assert rc == 0 and lines[-1] == "STATUS: DONE"
     assert output_line(lines).endswith(f" pdfs=0 pdf_error={error}")
     names, manifest, _ = uploaded(w)
-    assert names == sorted([*DOCS, MANIFEST_PATH]) and all(d["kind"] != "pdf" for d in manifest["documents"])
+    assert names == sorted([*DOCS, "docs/README.md", MANIFEST_PATH]) and all(d["kind"] != "pdf" for d in manifest["documents"])
     assert list(w.work.iterdir()) == []
 
 

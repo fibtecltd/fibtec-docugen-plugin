@@ -139,6 +139,18 @@ does not have. A diagram and its rendering take the sources of the Markdown docu
 Between the agent and the terminal line it prints `STATUS: PACKAGING` and `OUTPUT: documents=N bytes=N unresolved_sources=N`
 (with ` pdfs=N`, and ` pdf_error=WORD`, for a session that asked for PDFs; `documents` does not count them).
 
+**The source snapshot.** The documents describe the source as it was when the session was created, not when the agent ran, so the
+pipeline, never the model, says which snapshot that was: right after the level-1 title of `docs/README.md` (made, with the title
+`# Documentation`, if the agent wrote none; at the very top if it has no title) the post-step puts a blockquote that starts
+`> **Source snapshot** (written by the pipeline, not by the model)` and gives the source (`GitHub commit <sha>` or
+`uploaded zip, SHA-256 <hash>`), when the source was taken, when the documents were generated, the generator's release and one fixed
+sentence: the documents describe that snapshot only, the source may have changed since, and nothing checks that the text is accurate.
+When the source was taken comes from the optional `DOCUGEN_SOURCE_TAKEN_AT` (`YYYY-MM-DDTHH:MM:SSZ`); absent or malformed it
+reads `not recorded` and never fails the session. A block the agent wrote that starts the same way is removed first, with the
+blockquote it is in. The block goes into a private copy of the documents (`docugen/box/snapshot.py`), from which the PDFs, the
+manifest and the archive are all made, so the manifest's hashes are those of the bytes delivered; the agent's own directory is never
+modified, and the manifest's schema is unchanged.
+
 **The session's spend.** When the environment also holds `DOCUGEN_USAGE_URL` and `DOCUGEN_USAGE_FIELDS` (a second presigned
 POST, for one object of a kilobyte at most), the box tells the service what the agent cost: right after the agent ends,
 whatever its verdict and before the post-step, it posts `{"cost_usd":X}` (the agent's `total_cost_usd`, four places, only a

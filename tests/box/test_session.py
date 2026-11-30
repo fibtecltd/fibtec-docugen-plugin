@@ -141,12 +141,12 @@ def status_lines(lines: list[str]) -> list[str]:
 
 # ── a good session ──────────────────────────────────────────────────────────────────────────────────
 
-def test_a_good_session_fetches_runs_packs_and_uploads(world) -> None:
+def test_a_good_session_fetches_runs_packs_and_uploads(world, tmp_path: Path) -> None:
     w = world()
     rc, lines = w.run()
     assert rc == 0
     assert lines[0] == "STATUS: DRAFTING" and lines[1] == "STATUS: PACKAGING"
-    assert lines[2].startswith("OUTPUT: documents=3 bytes=") and lines[2].endswith(" unresolved_sources=0")
+    assert lines[2].startswith("OUTPUT: documents=4 bytes=") and lines[2].endswith(" unresolved_sources=0")
     assert lines[3].startswith("USAGE: ") and lines[-1] == "STATUS: DONE" and len(lines) == 5
 
     # the source was extracted where the agent could read it, and the work directory is clean again
@@ -161,18 +161,22 @@ def test_a_good_session_fetches_runs_packs_and_uploads(world) -> None:
 
     with tarfile.open(fileobj=io.BytesIO(payload)) as tar:
         names = tar.getnames()
-        assert names == sorted(names) == ["docs/.docugen/manifest.json", "docs/diagrams/class.mmd", "docs/diagrams/class.svg", "docs/index.md"]
+        # the agent wrote no docs/README.md, so the pipeline made one to hold the source snapshot block
+        assert names == sorted(names) == ["docs/.docugen/manifest.json", "docs/README.md", "docs/diagrams/class.mmd", "docs/diagrams/class.svg", "docs/index.md"]
         for member in tar.getmembers():   # reproducible: nothing about who or when
             assert (member.mtime, member.uid, member.gid, member.uname, member.gname, member.mode) == (0, 0, 0, "", "", 0o644)
             assert member.isreg()
         manifest = json.loads(tar.extractfile("docs/.docugen/manifest.json").read())  # type: ignore[union-attr]
+        delivered = tmp_path / "delivered"
+        tar.extractall(delivered, filter="data")
     assert manifest["source"] == {"kind": "github", "commit": COMMIT} and manifest["generated_at"] == "2026-11-03T12:00:00Z"
     index = next(d for d in manifest["documents"] if d["path"] == "docs/index.md")
     assert [s["path"] for s in index["sources"]] == ["app/api.py", "app/models.py"]
 
-    # what was uploaded is what the validators accept, against the source the box extracted
-    assert check_tree(str(w.out)) == []
-    assert check_manifest(manifest, root=str(w.out), source_root=str(w.src)) == []
+    # what was uploaded is what the validators accept, against the source the box extracted; the agent's own tree is not what was
+    # packed (the pipeline's block is in the delivered copy), but it is an acceptable tree as it stands
+    assert check_tree(str(w.out)) == [] and check_tree(str(delivered)) == []
+    assert check_manifest(manifest, root=str(delivered), source_root=str(w.src)) == []
 
     # the supervisor wrote nothing in the agent's tree: not the manifest, not a temporary file
     written = {str(p.relative_to(w.out)) for p in w.out.rglob("*") if p.is_file()}

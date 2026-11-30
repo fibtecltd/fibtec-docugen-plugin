@@ -9,9 +9,10 @@ by trusted code that the agent cannot call:
 2. **The agent**, through the supervisor (``supervise.execute``), with every ``DOCUGEN_*`` variable removed from its
    environment: it must never hold the presigned URLs, which are bearer secrets.
 3. **Post-step**, only if the session ended ``DONE`` or ``LIMIT_REACHED``. Check the output tree against the allowlist
-   (``docs/**``, fixed extensions, no links or executables), print PDFs if the session asked for them (``pdf``: the agent
-   never does), build and check the provenance manifest, pack ``docs/`` and the manifest into one reproducible tar and
-   upload it to the presigned POST.
+   (``docs/**``, fixed extensions, no links or executables), copy the documents into a private tree and put the source snapshot
+   block into its ``docs/README.md`` (``snapshot``: written by this step, never by the agent), print PDFs if the session asked for
+   them (``pdf``: the agent never does), build and check the provenance manifest, pack ``docs/`` and the manifest into one
+   reproducible tar and upload it to the presigned POST. All of it is made from the private copy.
 
 Failures are mapped onto the codes of the status vocabulary and nothing else leaves the box: ``NO_SOURCE`` (nothing to
 fetch or nothing to document), ``TOO_LARGE`` (a size cap), ``VALIDATION`` (the output is not an acceptable tree),
@@ -64,7 +65,7 @@ from docugen.verify.archive_safe import Limits, UnsafeArchive, safe_extract
 from docugen.verify.manifest import MANIFEST_PATH, check_manifest, check_tree, list_tree
 
 from . import pdf as printing
-from . import status, supervise, transfer
+from . import snapshot, status, supervise, transfer
 from .provenance import SourceInfo, build_manifest, manifest_bytes
 from .supervise import EXIT_FAILED, EXIT_USAGE, UsageError, Verdict
 
@@ -106,6 +107,7 @@ class SessionConfig:
     pdf: str = "none"   # none, each, combined or both (pdf.MODES): the orchestrator's choice, never the agent's
     usage_url: str | None = None                  # where the session's spend goes (a presigned POST), when the orchestrator gave one
     usage_fields: dict[str, str] | None = None
+    source_taken_at: str | None = None            # DOCUGEN_SOURCE_TAKEN_AT, as given: the snapshot block prints it only if it is well formed
 
     @staticmethod
     def _usage_target(environ: Mapping[str, str]) -> tuple[str | None, dict[str, str] | None]:
@@ -139,7 +141,7 @@ class SessionConfig:
         except ValueError as exc:
             raise ConfigError(str(exc)) from None
         usage_url, usage_fields = cls._usage_target(environ)
-        return cls(session_id, source_url, out_url, fields, source, pdf, usage_url, usage_fields)
+        return cls(session_id, source_url, out_url, fields, source, pdf, usage_url, usage_fields, environ.get("DOCUGEN_SOURCE_TAKEN_AT"))
 
 
 @dataclass(frozen=True)
@@ -313,12 +315,14 @@ def _source_id(source: SourceInfo) -> str:
 def post_step(config: SessionConfig, src_dir: str, out_dir: str, scratch_dir: str, tools: dict[str, str],
               out: IO[str], now: datetime | None = None, printer: Printer | None = None,
               release: str | None = None) -> OutputSummary:
-    """Check, print PDFs if asked, document the provenance of, pack and upload the output. Raises ``StepFailed``.
+    """Check, add the source snapshot, print PDFs if asked, document the provenance of, pack and upload the output. Raises ``StepFailed``.
 
-    ``release`` is the image's release (``load_release``): the generator's version in the manifest and on the cover of the combined
-    PDF. The version of the library when it is not given.
+    ``release`` is the image's release (``load_release``): the generator's version in the manifest, on the cover of the combined
+    PDF and in the snapshot block. The version of the library when it is not given.
 
-    Writes nothing in ``out_dir``: with PDFs it works on a private copy of the documents, which is removed at the end.
+    Writes nothing in ``out_dir``: it works on a private copy of the documents (in ``scratch_dir``), which is removed at the end. The
+    snapshot block is put into that copy before the manifest is built and before any PDF is printed, so that the manifest's hashes are
+    those of the bytes that are packed.
     """
     version = release or docugen.__version__
     out.write(status.format_status("PACKAGING") + "\n")
@@ -326,8 +330,18 @@ def post_step(config: SessionConfig, src_dir: str, out_dir: str, scratch_dir: st
     if check_tree(out_dir):  # the agent's output: no PDF may be in it, whatever was asked for
         raise StepFailed("VALIDATION")
     moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    tree, printed, work = out_dir, None, None
+    generated_at = moment.strftime(snapshot.TIME_FORMAT)
+    snap, printed, work = None, None, None
     try:
+        try:
+            snap = tempfile.mkdtemp(prefix="snap-", dir=scratch_dir)
+            printing.stage_documents(out_dir, snap)
+            if not list_tree(snap)[0]:
+                raise StepFailed("VALIDATION")  # nothing to deliver: the README the pipeline makes is not a document of the agent's
+            snapshot.add_to_readme(snap, snapshot.block_lines(config.source, config.source_taken_at, generated_at, version))
+        except (OSError, printing._Failed):  # what staging raises for a file it cannot copy (pdf's own error type): nothing of it is printed
+            raise StepFailed("INTERNAL") from None
+        tree = snap
         if config.pdf != "none":
             printer = printer or Printer()
             parent = printer.parent or scratch_dir
@@ -336,16 +350,16 @@ def post_step(config: SessionConfig, src_dir: str, out_dir: str, scratch_dir: st
                 os.chmod(parent, 0o755)
             work = tempfile.mkdtemp(prefix="pdf-", dir=parent)
             printed = printing.print_documents(
-                config.pdf, out_dir, work, source_id=_source_id(config.source), generated_at=moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                config.pdf, snap, work, source_id=_source_id(config.source), generated_at=generated_at,
                 generator_version=version, tool=printer.tool, user=printer.user, max_output_bytes=MAX_OUTPUT_BYTES)
             if printed.stage is not None:
                 tree = printed.stage
-        has_pdfs = tree is not out_dir
+        has_pdfs = tree is not snap
         manifest, unresolved = build_manifest(tree, src_dir, config.source, generator_version=version, tools=tools,
                                               now=moment, pdf_documents=printed.printed_from if has_pdfs and printed else None)
         if not manifest["documents"]:
             raise StepFailed("VALIDATION")  # nothing to deliver
-        if has_pdfs and check_tree(tree, allow_pdf=True):
+        if check_tree(tree, allow_pdf=has_pdfs):
             raise StepFailed("VALIDATION")
         if check_manifest(manifest, root=tree, source_root=src_dir, allow_pdf=has_pdfs):
             raise StepFailed("INTERNAL")
@@ -361,8 +375,9 @@ def post_step(config: SessionConfig, src_dir: str, out_dir: str, scratch_dir: st
             except FileNotFoundError:
                 pass
     finally:
-        if work is not None:
-            shutil.rmtree(work, ignore_errors=True)
+        for private in (work, snap):
+            if private is not None:
+                shutil.rmtree(private, ignore_errors=True)
     documents = sum(1 for entry in manifest["documents"] if entry["kind"] != "pdf")
     return OutputSummary(documents, size, len(unresolved), printed.pdfs if printed else None, printed.error if printed else None)
 

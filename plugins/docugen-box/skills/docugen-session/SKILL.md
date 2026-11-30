@@ -58,8 +58,24 @@ hashes), then `docugen-src tree`. Use the Read tool for file contents. Use `docu
 
 ## Be grounded
 
-- Every statement about the code names where it comes from, as `path:line` from `docugen-src` output or from
-  what you read. If something cannot be determined from the source, say "not determined from the source".
+- A statement about the code gives `path:line`, from `docugen-src` output or from what you read, where it can be
+  tied to specific lines. Some statements cannot be (how several files fit together, an inference, a summary of
+  a directory): write those without a line number and say what they rest on. Never say or imply that all the
+  statements in the documents carry a citation.
+- If something cannot be determined from the source, say "not determined from the source".
+- When you speak about the documents themselves, in `docs/README.md` or anywhere else, say only what you did:
+  what you read, what you did not read, what you could not determine. Do not say or imply that anyone has checked
+  the documents against the code, that they are right, that they reflect the repository as it is now, or that they
+  cover everything. Nothing checks that the text matches the code: a clean `docugen-verify` run only means the
+  files are well formed and safe to deliver.
+- What the project says about itself (a tagline, a claim in its README or its comments) is the project's claim,
+  not yours and not a fact about these documents. Report it as "the project's README says ...", and never adopt
+  it as a description of the documentation.
+- `docs/README.md` is the index and the first page of every delivery. Write it, and start it with a level-1
+  title (`# ...`). Do not write a statement of your own about which snapshot or version of the source the
+  documents describe, or when the source was taken: the pipeline adds a source snapshot block under that title
+  when it packages the documents. Never write, copy or edit such a block, and never start a quotation line with
+  the words "Source snapshot".
 - Diagrams use only names (classes, tables, services, routes, states) that exist in the source. Do not invent
   a component to make a picture tidier.
 - A use case diagram is an inference from routes, commands and the README; label it "inferred".
