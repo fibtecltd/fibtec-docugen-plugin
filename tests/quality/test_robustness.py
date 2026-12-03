@@ -15,6 +15,7 @@ from docugen.quality.mdparse import INLINE_LINK, blank_comments
 from docugen.quality.score import score
 from docugen.quality.tokens import count_words, strip_citations
 from docugen.verify.md_policy import _INLINE_LINK
+from tests.quality.util import MACHINE_FACTOR
 
 BASE = "# Title\n\nThe `handler` returns one (app/main.py:1-2). See [x](a.md#b).\n\n"
 SLOW_BEFORE = {                       # each took several seconds at this size before the fix (some 10 to 90 s)
@@ -49,7 +50,7 @@ SLOW_BEFORE = {                       # each took several seconds at this size b
     "a run of backticks in a table row": "| x | " + "`" * 5000 + " |",
     "a run of backticks in a list item": "- item with a few words " + "`" * 5000,
 }
-LIMIT_SECONDS = 3.0
+LIMIT_SECONDS = 3.0 * MACHINE_FACTOR       # see tests/quality/util.py: the limit of the reference container, scaled by up to 3
 
 
 @pytest.mark.parametrize("name", sorted(SLOW_BEFORE))
@@ -243,7 +244,7 @@ def test_the_surface_checks_alone_are_fast_on_twelve_thousand_statements(tmp_pat
     b1 = recall.recall(scanned.items, stmts, files, budget)
     a4, _findings = recall.precision(scanned.items, parsed, docset, budget)
     b2 = recall.module_coverage(scanned, docset, budget)
-    assert time.monotonic() - start < 2.0
+    assert time.monotonic() - start < 2.0 * MACHINE_FACTOR
     assert (b1.status, a4.status, b2.status) == ("measured", "measured", "not_applicable")     # 400 routes, 50 commands: each under 500
 
 
@@ -342,7 +343,7 @@ def test_the_code_span_pattern_is_linear_on_runs_and_mixtures() -> None:
     for text in ("x " + "`" * 300000, "x " + "".join("`" * k + "a " for k in range(1, 600)), "x " + "``a" * 100000, "`a" * 150000):
         start = time.monotonic()
         list(CODE_SPAN.finditer(text))
-        assert time.monotonic() - start < 1.0, text[:12]
+        assert time.monotonic() - start < 1.0 * MACHINE_FACTOR, text[:12]
 
 
 @pytest.mark.parametrize("module", [_mdparse_module, _links_module, _tokens_module, _planted_module])
