@@ -348,3 +348,55 @@ def test_the_code_span_pattern_is_linear_on_runs_and_mixtures() -> None:
 @pytest.mark.parametrize("module", [_mdparse_module, _links_module, _tokens_module, _planted_module])
 def test_every_scorer_module_uses_the_bounded_pattern(module: object) -> None:
     assert module._CODE_SPAN is CODE_SPAN          # type: ignore[attr-defined]
+
+
+# ── the directory rule of A1b (DQ-0.3.1): it reads a statement's path-like runs and the source listing, so both are hostile ──
+DIR_RULE_SOURCE = {"main.py": "def handler():\n    return 1\n" * 40} | {f"d{i}/n{i}.py": "x = 1\n" for i in range(2000)}
+
+
+def _dir_rule_doc(body: str) -> dict[str, str]:
+    return {"a.md": "# T\n\n" + body + "\n"}
+
+
+DIR_RULE_DOCS_HOSTILE = {
+    "one statement naming 2,000 directories and their files": " ".join(f"`d{i}/` `n{i}.py`" for i in range(2000)) + " (main.py:1-2).",
+    # 50,000: the scorer's other checks take 1 s of the budget on this document with the rule switched off (measured), so it is the rule
+    # that has to be shown fast, not the whole document at the limit
+    "50,000 file names that exist nowhere beside a directory": "The folder d1/ holds " + " ".join(f"`x{i}.py`" for i in range(50_000)) + " (main.py:1-2).",
+    "100,000 distinct slash runs, none a directory": "The folder d1/ holds `n1.py` and " + " ".join(f"q{i}/r{i}" for i in range(100_000)) + " (main.py:1-2).",
+    "a path run of 200,000 segments": "The folder d1/ holds `n1.py` and " + "a/" * 200_000 + "b (main.py:1-2).",
+    "100,000 repeated runs": "The folder d1/ holds `n1.py` and " + "d1/ " * 100_000 + " (main.py:1-2).",
+    "a dot-and-slash run": "The folder d1/ holds `n1.py` and " + "./" * 100_000 + "d1 (main.py:1-2).",
+    "5,000 statements each naming a directory and a file": "\n\n".join(f"The folder `d{i % 2000}/` holds `n{i % 2000}.py` as a script (main.py:1-2)." for i in range(5000)),
+}
+
+
+@pytest.mark.parametrize("name", sorted(DIR_RULE_DOCS_HOSTILE))
+def test_a_hostile_document_is_scored_fast_by_the_directory_rule(name: str, tmp_path: Path) -> None:
+    seconds, report = _score_seconds(tmp_path, _dir_rule_doc(DIR_RULE_DOCS_HOSTILE[name]), DIR_RULE_SOURCE)
+    assert seconds < LIMIT_SECONDS, (name, seconds)
+    assert report.result.components                                  # type: ignore[attr-defined]
+
+
+def test_the_directory_rule_is_fast_when_20000_files_share_one_name(tmp_path: Path) -> None:
+    """The index is built once from the listing, a name's directories once, and a statement names at most 32 directories."""
+    src = {"main.py": "def handler():\n    return 1\n" * 40} | {f"q/p{i}/n.py": "x = 1\n" for i in range(20_000)}
+    body = "\n\n".join(f"The folder q/p{i} holds `n.py` as a script (main.py:1-2)." for i in range(5000))
+    seconds, report = _score_seconds(tmp_path, _dir_rule_doc(body), src)
+    assert seconds < LIMIT_SECONDS, seconds
+    assert [s.score for s in report.statement_scores] == [1.0] * 5000        # type: ignore[attr-defined]
+
+
+def test_the_directory_rule_looks_at_no_more_than_32_directories_of_a_statement(tmp_path: Path) -> None:
+    """A bound that can only lower a score: the 33rd directory a statement names is not read (and the file is under it only)."""
+    from docugen.quality.citations import MAX_NAMED_DIRS
+
+    assert MAX_NAMED_DIRS == 32
+    src = {"main.py": "x = 1\n"} | {f"q/p{i}/f.txt": "x\n" for i in range(40)} | {"q/last/only_here.py": "x = 1\n"}
+    first = " ".join(f"q/p{i}" for i in range(32))
+    many = f"The folders {first} and the folder q/last are listed and hold `only_here.py` somewhere (main.py:1)."
+    few = "The folder q/last is listed and holds `only_here.py` somewhere here (main.py:1)."
+    _s, rep_many = _score_seconds(tmp_path / "m", _dir_rule_doc(many), src)
+    _s, rep_few = _score_seconds(tmp_path / "f", _dir_rule_doc(few), src)
+    assert [s.score for s in rep_few.statement_scores] == [1.0]                      # type: ignore[attr-defined]
+    assert [s.score for s in rep_many.statement_scores] == [0.0]                     # type: ignore[attr-defined]

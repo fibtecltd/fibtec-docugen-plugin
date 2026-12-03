@@ -80,7 +80,7 @@ def test_detail_carries_only_counts_flags_and_short_fixed_words() -> None:
 
 # ── aggregate ────────────────────────────────────────────────────────────────────────────────────────────────
 def ten(**over: float | None) -> list[Component]:
-    """Every component of DQ-0.3.0: a value, or None for not_measured. The base values are 0.9, 0.8, 0.7 ... in table order."""
+    """Every component of DQ-0.3.1: a value, or None for not_measured. The base values are 0.9, 0.8, 0.7 ... in table order."""
     base = dict(zip(DEFAULT_WEIGHTS, (0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 1.0, 0.5), strict=True))
     base.update(over)
     return [Component.not_measured(cid, "x") if v is None else measured(cid, v) for cid, v in base.items()]
@@ -97,7 +97,7 @@ def test_the_table_is_the_ten_components_in_output_order_and_weighs_100() -> Non
 
 def test_weighted_mean_of_measured_components() -> None:
     r = aggregate(ten())
-    assert r.version == VERSION == "DQ-0.3.0"
+    assert r.version == VERSION == "DQ-0.3.1"
     assert r.score == pytest.approx(TEN_SUM / 100)
     assert r.evidence == 1.0 and r.caps_applied == ()
 
@@ -193,7 +193,7 @@ def test_custom_weights_and_the_flag() -> None:
 def test_to_dict_is_json_with_weights() -> None:
     d = aggregate(all_good()).to_dict()
     json.dumps(d)
-    assert d["version"] == "DQ-0.3.0" and [c["id"] for c in d["components"]] == list(DEFAULT_WEIGHTS)  # type: ignore[union-attr]
+    assert d["version"] == "DQ-0.3.1" and [c["id"] for c in d["components"]] == list(DEFAULT_WEIGHTS)  # type: ignore[union-attr]
     assert all("weight" in c for c in d["components"])  # type: ignore[union-attr]
 
 

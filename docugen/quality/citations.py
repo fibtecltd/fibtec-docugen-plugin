@@ -12,7 +12,11 @@ A citation is ``path:N`` or ``path:N-M`` in prose, a table or a ``## Sources`` l
 * A1b, support: for each statement that has a citation and at least one token (see ``tokens.support_tokens``),
   1 if every token is in the cited lines +-5, 0.5 if every token is in the cited file(s) but not all within the
   lines, 0 if one is absent. Statements with no token are untestable: excluded and counted. Precision-type on
-  "scored 1"; the mean over all testable statements is reported in the detail.
+  "scored 1"; the mean over all testable statements is reported in the detail. One exception, the directory rule
+  (DQ-0.3.1): a token that is a BARE FILE NAME (``18-deploy-account-trail.sh``) counts as present when a file of that
+  name exists anywhere in the subtree of a directory the same statement names (a path-like run of its text that is a
+  directory of the source, ``scripts/deploy``) or cites (a citation whose path is a directory). It is weaker than
+  citing the file, and it is not applied to a statement none of whose citations points at something that exists.
 * C2, coverage: statements whose citations all passed A1a, over all statements. Exact ratio.
 
 Findings carry a rule id, the document path and a line: never the text of a statement or of a source line.
@@ -21,16 +25,20 @@ Findings carry a rule id, the document path and a line: never the text of a stat
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 
 from ..verify.common import Finding
 from .fs import MAX_FILE_BYTES, Budget, Listing, looks_binary, normalise_rel, read_regular
 from .mdparse import ParsedDoc
 from .model import Component
-from .tokens import Citation, count_words, extension_ok, find_citations, support_level, support_tokens
+from .tokens import (Citation, count_words, extension_ok, find_citations, is_file_name, path_runs, support_level,
+                     support_tokens)
 
 MARGIN_LINES = 5
+# The directory rule looks at no more than this many directories of one statement (the first that exist, in order of
+# appearance): a bound on the work a hostile statement can make, and a cap that can only lower a score.
+MAX_NAMED_DIRS = 32
 # A sentence needs 6 words (the brief); a table row or a list item is a statement from 3 (a route row is
 # "POST /sessions/github | createGithubSession | none | no | GitHub" and carries its claim in few words).
 MIN_WORDS = {"sentence": 6, "row": 3, "item": 3}
@@ -67,10 +75,14 @@ class SourceText:
 class SourceFiles:
     """The cited files of the source tree, read once each, only if the walk found them as regular files."""
 
-    def __init__(self, listing: Listing) -> None:
+    def __init__(self, listing: Listing, exclude: str | None = None) -> None:
         self._listing = listing
         self._texts: dict[str, SourceText | str] = {}
         self._checks: dict[tuple[str, int, int], str] = {}
+        # the directory rule's index, built on first use from the listing alone (no file is read for it)
+        self._exclude = exclude
+        self._by_name: dict[str, list[str]] | None = None
+        self._ancestors: dict[str, frozenset[str]] = {}
 
     def _load(self, rel: str) -> SourceText | str:
         cached = self._texts.get(rel)
@@ -99,6 +111,56 @@ class SourceFiles:
     def text(self, rel: str) -> SourceText | None:
         t = self._load(rel)
         return t if isinstance(t, SourceText) else None
+
+    # -- the directory rule ---------------------------------------------------------------------------------
+    def cited_directories(self, cites: Sequence[Citation]) -> list[str]:
+        """The citations whose path is a directory of the source, as normalised paths. The citation grammar asks for a file
+        extension, so this is reachable only for a directory whose own name looks like a file (``assets.css/``)."""
+        out: list[str] = []
+        for c in cites:
+            rel = normalise_rel(c.path)
+            if rel is not None and rel in self._listing.dirs and rel not in out and len(out) < MAX_NAMED_DIRS:
+                out.append(rel)
+        return out
+
+    def named_directories(self, text: str) -> list[str]:
+        """The directories of the source that a statement names: a path-like run of its text (with or without a code span,
+        with or without a trailing ``/``) that is exactly a directory of the walk, relative to the root. At most
+        ``MAX_NAMED_DIRS``. The directory of a file path (``a/b/c.py`` names ``a/b/c.py``) is NOT named by it."""
+        out: list[str] = []
+        for run in path_runs(text):
+            if len(out) >= MAX_NAMED_DIRS:
+                break
+            rel = normalise_rel(run)
+            if rel is not None and rel in self._listing.dirs and rel not in out:
+                out.append(rel)
+        return out
+
+    def file_under(self, name: str, directories: Collection[str]) -> bool:
+        """Is there a regular file called ``name`` anywhere in the subtree of one of ``directories``? Answered from the
+        listing: a name is looked up once, and so are the directories above the files that carry it. Files under the
+        documents' own directory (when they sit inside the source) are not the source and are left out."""
+        if not directories:
+            return False
+        above = self._ancestors.get(name)
+        if above is None:
+            if self._by_name is None:
+                index: dict[str, list[str]] = {}
+                skip = self._exclude
+                for rel in self._listing.files:
+                    if skip and (rel == skip or rel.startswith(skip + "/")):
+                        continue
+                    index.setdefault(rel.rpartition("/")[2], []).append(rel)
+                self._by_name = index
+            found: set[str] = set()
+            for rel in self._by_name.get(name, ()):
+                parent = rel.rpartition("/")[0]
+                while parent and parent not in found:    # a parent already in the set has all of its own parents there
+                    found.add(parent)
+                    parent = parent.rpartition("/")[0]
+            above = frozenset(found)
+            self._ancestors[name] = above
+        return not above.isdisjoint(directories)
 
     def check(self, c: Citation) -> str:
         rel = normalise_rel(c.path)
@@ -255,8 +317,12 @@ class SupportResult:
     scores: list[StatementScore]
 
 
-def support_score(tokens: Sequence[str], cites: Sequence[Citation], files: SourceFiles) -> float | None:
-    """1.0, 0.5 or 0.0 for one statement; None if none of its citations could be read (excluded by the caller)."""
+def support_score(tokens: Sequence[str], cites: Sequence[Citation], files: SourceFiles, text: str = "") -> float | None:
+    """1.0, 0.5 or 0.0 for one statement; None if none of its citations could be read (excluded by the caller).
+
+    ``text`` is the statement's own text. It is read for one thing only, the directory rule: a bare file name among the
+    tokens that the cited lines do not carry still counts as present when a file of that name is in the subtree of a
+    directory the statement names or cites. Left out (the default), only a cited directory can apply the rule."""
     checks = [(c, files.check(c)) for c in cites]
     if all(status == UNVERIFIABLE for _, status in checks):
         return None
@@ -278,11 +344,37 @@ def support_score(tokens: Sequence[str], cites: Sequence[Citation], files: Sourc
             windows.append(st.window(c.start, c.end))
     window = " ".join(windows)
     levels = [support_level(t, window, texts, cited_files) for t in tokens]
+    levels = _directory_rule(tokens, levels, cites, cited_files, files, text)
     if all(lv == 2 for lv in levels):
         return 1.0
     if all(lv >= 1 for lv in levels):
         return 0.5
     return 0.0
+
+
+def _directory_rule(tokens: Sequence[str], levels: list[int], cites: Sequence[Citation], cited_files: Sequence[str],
+                    files: SourceFiles, text: str) -> list[int]:
+    """The directory rule of A1b: a bare file name (``tokens.is_file_name``) that the cited lines do not carry is present
+    when a file of that name exists anywhere under a directory the statement names or cites. Level 2, like a token in the
+    cited lines; every other token keeps its level. The directories are worked out only when a file name needs them, and
+    never for a statement that has no citation pointing at a file or a directory of the source (a dead citation anchors
+    nothing: the rule loosens which tokens need the cited lines, it does not stand in for them)."""
+    pending = [i for i, t in enumerate(tokens) if levels[i] < 2 and is_file_name(t)]
+    if not pending:
+        return levels
+    cited_dirs = files.cited_directories(cites)
+    if not cited_files and not cited_dirs:
+        return levels
+    dirs = set(cited_dirs)
+    if text:
+        dirs.update(files.named_directories(text))
+    if not dirs:
+        return levels
+    out = list(levels)
+    for i in pending:
+        if files.file_under(tokens[i], dirs):
+            out[i] = 2
+    return out
 
 
 def support(stmts: Sequence[Statement], files: SourceFiles, budget: Budget) -> SupportResult:
@@ -300,7 +392,7 @@ def support(stmts: Sequence[Statement], files: SourceFiles, budget: Budget) -> S
         if not tokens:
             untestable += 1
             continue
-        sc = support_score(tokens, s.cites, files)
+        sc = support_score(tokens, s.cites, files, s.text)
         if sc is None:
             unverifiable += 1
             continue

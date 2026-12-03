@@ -213,17 +213,17 @@ The steps are plain functions (`pre_step`, `post_step`), so the same code can ru
   the scratch files live in the work directory. The separation is then only as strong as the agent's own permission
   rules and the deliver step, which re-hashes its own copy of the source.
 
-## Quality scorer (offline, DQ-0.3.0)
+## Quality scorer (offline, DQ-0.3.1)
 
 `docugen/quality/` scores how well a set of delivered Markdown documents is grounded in the source it describes. It is
 **grounding and coverage checks, not a measure of accuracy**: it reads tokens (names, numbers, quoted strings), not meaning.
 It uses no model, runs and imports nothing it reads, reads no clock to compute a value and draws no random number, so the
 same two trees always give the same answer. Standard library only (Python 3.11+), so it can run unchanged in the box
-image, a Lambda or CI. Version `DQ-0.3.0` names the checks, the weights and the caps together, and all of them are
+image, a Lambda or CI. Version `DQ-0.3.1` names the checks, the weights and the caps together, and all of them are
 **provisional**: the weights are the design report's guess and are one table in `model.py` (replaceable by `--weights`,
 which must name exactly the ids of the table). Nothing calls it from delivery and nothing shows its number to a customer.
-`DQ-0.3.0` is the **development version**: it adds the surface checks `B1`, `A4` and `B2` (slice 2b) to the diagram checks `A3`
-and `B3` (slice 2a) and the five checks of `DQ-0.1.0`. Until a result is stored or a rating starts, a fix changes it in place (the placeholder fix of 2026-12-03 did);
+`DQ-0.3.1` is the **development version**: it adds the directory rule of `A1b` (follow-up 1.3, below) to `DQ-0.3.0`, which added the
+surface checks `B1`, `A4` and `B2` (slice 2b) to the diagram checks `A3` and `B3` (slice 2a) and the five checks of `DQ-0.1.0`. Until a result is stored or a rating starts, a fix changes it in place (the placeholder fix of 2026-12-03 did);
 from the first stored result or the first rating it is frozen, and any change after that is a new version.
 
 ```bash
@@ -238,7 +238,7 @@ counts, document paths and line numbers, never the text of a statement or of a s
 | Id | Check | Kind | Weight |
 |---|---|---|---|
 | `A1a` | a citation `path:N` or `path:N-M` names a regular file of the source (never through a symbolic link, never outside the root), `1 <= N <= M <= lines`, the range is not blank; also reported: whether each document's `## Sources` list equals the files it cites | precision (Wilson lower bound, 90% one-sided) | 5 |
-| `A1b` | the identifiers, numbers, paths and quoted strings of a statement that carries a citation are in the cited lines +-5 (1), elsewhere in the cited file (0.5) or nowhere (0); statements with no such token are untestable and counted | precision on "scored 1"; the mean is in the detail | 15 |
+| `A1b` | the identifiers, numbers, paths and quoted strings of a statement that carries a citation are in the cited lines +-5 (1), elsewhere in the cited file (0.5) or nowhere (0); a bare file name also counts as in the cited lines when a file of that name is under a directory the same statement names or cites (below); statements with no such token are untestable and counted | precision on "scored 1"; the mean is in the detail | 15 |
 | `A2` | the identifiers, paths and `--flags` the documents name exist in the source's text files; external names (standard library, frameworks, formats) are excluded and counted | precision | 15 |
 | `A3` | the identifier-shaped words of the labels that the nodes of the diagrams show (CamelCase, snake_case, ENV_VARS, dotted names, paths, `--flags`) are looked up in the same source index as `A2`, with the same exclusions; prose labels (`Sign in`, `created`) are excluded and counted; **edges are not checked** | precision | 10 |
 | `A4` | the routes (`METHOD /path` in a code span, a table row or a heading) and the command lines (a program of the source and its sub-command, in a code span or a shell block) that the documents state exist among the routes and commands extracted from the source (see "The surface" below); a source with no route and no command is `not_applicable` | precision (Wilson, fewer than 10 claims is `not_measured`) | 10 |
@@ -254,7 +254,45 @@ applicable weight; below 0.7 there is **no score**. Caps are minimums: `A1b` bel
 at 0.6. The weights add up to 100. Limits: 40 s per run (a component that cannot finish is `not_measured`), 1 MiB per source file, 64 MiB of source
 text, 2 MiB per document; over a limit the component is `not_measured`, never a partial number. Hostile text is bounded by the patterns themselves, not by the time budget (a regular expression cannot be interrupted): the scorer's own patterns are linear or bounded (a link whose text or target is longer than 300 characters is not read, a brace placeholder longer than 200 characters is not a placeholder, and a code span fenced by more than 8 backticks is not read as a span: the validators' own code-span pattern is cubic on a long run of backticks, so the scorer uses `docugen/quality/codespan.py`, which is the same rule with the opening run bounded and is held equal to it on every text whose backtick runs are 8 or shorter), and `tests/quality/test_robustness.py` scores 28 kinds of pathological document in under 3 seconds each; a 2 MiB document of nothing but `[a](` still takes about 15 seconds. The surface checks add their own hostile cases to the same
 file (a decorator line of 900 KB, 20,000 routes, 100,000 environment keys, source nested 100,000 deep, 100,000 route claims in a
-document): each is scored in under 3 seconds. Not built yet: structure.
+document): each is scored in under 3 seconds. The directory rule adds no pattern (it runs the path pattern that `support_tokens` already runs, over
+the same text) and its hostile cases (50,000 file names beside a directory, 100,000 slash runs, a run of 200,000 segments, 20,000 files with
+one name) are in the same file. Not built yet: structure.
+
+### `A1b` and a directory the statement names (follow-up 1.3, `DQ-0.3.1`)
+
+A true table row can name a range of files and cite the directory that lists them (`scripts/deploy/00-bootstrap.sh` to
+`18-deploy-account-trail.sh`, "README.md:132-146, scripts/deploy (directory listing)"): a file's own name is not in a README's
+lines, and `A1b` read that as "not supported" (0). The rule below is the narrow answer. It is **weaker than citing the file**: it
+says that a file of that name exists under the directory, not what the file holds, and a statement that cites the file itself
+(`path:line`) is still checked against those lines (the box skill asks the writer to do so).
+
+**The rule.** A token of a statement that is a **bare file name** (no `/`, a stem, and an extension of the scorer's list:
+`18-deploy-account-trail.sh`; not a path, not `Makefile` or `Dockerfile`, not a dotfile with no stem such as `.gitignore`) counts
+as in the cited lines (it earns the 1, not the 0.5) when a regular file of exactly that name (case as written) is **anywhere in the
+subtree** of a directory that the **same statement** *names* or *cites*:
+
+- *names*: a run of path characters with a `/` in the statement's text (a code span or not, with or without a trailing `/`,
+  citations, link targets and URLs left out) that is exactly a directory of the source tree, relative to its root:
+  `scripts/deploy`, `service/`, `./a/b`. A word with no `/` (`scripts`) names nothing, and neither does the directory *of* a file
+  path (`scripts/deploy/00-bootstrap.sh` names that file, not `scripts/deploy`);
+- *cites*: a citation whose path is a directory. The citation grammar asks for a file extension, so this is reachable only for a
+  directory whose own name looks like a file (`assets.css/`); and `A1a` still says such a citation is not a file.
+
+Everything else is as it was: a token that is not a file name (an identifier, a number, a quoted string, a path, a directory written
+as a token) needs the cited lines, the scale is 1 / 0.5 / 0, and the caps are the same. The rule also raises a file name that was
+elsewhere in the cited file (0.5) to present. It reads only the walk's listing, so no file is opened for it: a file reached through
+a symbolic link is not in it, and neither are the documents themselves when they sit inside the source (`--docs` under
+`--source`). A file name under a directory that is **not** the one the statement names is not supported, and nor is a name that
+exists nowhere (wrong-directory and invented names fall as before; `tests/quality/test_citations.py` plants both).
+
+**Limits, all stated.** (1) The statement is checked against *any* directory it names, not against its other paths: with two
+mentions of the directory, replacing only one of them is not seen (the other still holds the file). (2) A name is a name, not an
+identity: `README.md` is present when any `README.md` is under a named directory (`service/`), not the one the writer meant.
+(3) The directory must be written as one; a statement that writes only `a/b/c.py` and `d.py` gets no help for `d.py` (the
+broader reading is a three-line change and would let any sibling file in). (4) A statement none of whose citations points at a file
+or directory of the source gets no help: the rule loosens which tokens need the cited lines, it does not stand in for them. (5) At
+most 32 directories of one statement are read (`MAX_NAMED_DIRS`, a bound that can only lower a score). (6) The planted-error
+benchmark is unchanged (`DQP-0.3.0`): its own count of fully supported statements does not use this rule (see below).
 
 ### Diagrams (`A3`, `B3`)
 
@@ -465,7 +503,11 @@ a documented identifier or an OpenAPI path key (7), a statement (8), a name an e
 one line, so the table measures detection on those and says nothing about a statement that is already wrong, uncited, or has
 nothing for the scorer to read. On the trial trees (the DocuGen documents of the `fibtec-docugen-steps` checkout against the
 source snapshot `dq-src-82ca053`) there are 417 statements: 246 cited, 188 testable, 176 fully supported; 171 are uncited, 58
-cited but untestable and 12 scored below 1. Candidates and sites per class there (the same on seeds 1 and 2): 1: 487 and 177; 2: 142 and 46; 3: 548 and 469; 4: 348 and 106;
+cited but untestable and 12 scored below 1. (That count is the benchmark's own call of the support function, which is not given
+the statement's text, so the directory rule of `DQ-0.3.1` does not apply to it: the scorer itself scores one of those 12, `onboarding.md`
+line 149, as 1, which is 177 fully supported. A plant goes only into a statement that is fully supported on the benchmark's count,
+which is one the scorer scores 1 too. `planted.py` and `DQP-0.3.0` are unchanged: at `--per-class 30 --seed 1` classes 1 to 5
+each have 30 plants, 30 detected and 0 missed, before and after the rule.) Candidates and sites per class there (the same on seeds 1 and 2): 1: 487 and 177; 2: 142 and 46; 3: 548 and 469; 4: 348 and 106;
 5: 371 and 371; 6: 19 and 19; 7: 266 and 72; 8: 417 and 87; 9: 108 and 28; 10: 153 and 139; 11: 6 and 6. The largest exclusions are
 class 1 `uncited` 227 and `external_name` 48; class 2 `uncited` 71; class 3 `not_in_source` 78 (a named path that is not a
 file of the source); class 4 `token_in_second_citation` 101, `untestable` 81 and `only_token_is_cited_path` 10 (a shifted
