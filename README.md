@@ -221,7 +221,7 @@ It uses no model, runs and imports nothing it reads, reads no clock to compute a
 same two trees always give the same answer. Standard library only (Python 3.11+), so it can run unchanged in the box
 image, a Lambda or CI. Version `DQ-0.1.0` names the checks, the weights and the caps together, and all of them are
 **provisional**: the weights are the design report's guess and are one table in `model.py` (replaceable by `--weights`).
-Nothing calls it from delivery and nothing shows its number to a customer.
+Nothing calls it from delivery and nothing shows its number to a customer. `DQ-0.1.0` is the **development version**: until a result is stored or a rating starts, a fix changes it in place (the placeholder fix of 2026-12-03 did); from the first stored result or the first rating it is frozen, and any change after that is a new version.
 
 ```bash
 python3 -I -m docugen.quality score --docs DIR --source DIR [--json] [--weights FILE] [--docs-mount PATH]
