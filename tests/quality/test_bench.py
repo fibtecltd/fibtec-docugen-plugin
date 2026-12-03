@@ -130,7 +130,7 @@ def test_the_slice_one_fixture_end_to_end(tmp_path: Path) -> None:
     before = (tree_hash(FIXTURE_DOCS), tree_hash(FIXTURE_SOURCE))
     res = run_planted(str(FIXTURE_DOCS), str(FIXTURE_SOURCE), per_class=30, seed=9, tmp_root=scratch(tmp_path))
     by = {r.cls.key: r for r in res.rows}
-    assert res.baseline["score"] is not None and res.scorer_version == "DQ-0.2.0"
+    assert res.baseline["score"] is not None and res.scorer_version == "DQ-0.3.0"
     one = by["wrong-identifier"]
     assert (one.sites, one.planted, one.detected, one.meets) == (30, 30, 30, True)
     assert by["shifted-range-in"].sites == 0 and by["shifted-range-in"].upper_bound is None     # the fixture's files are short
@@ -146,7 +146,7 @@ def test_classes_can_be_selected_by_number_or_name_and_unknown_ones_are_refused(
     res = run_planted(str(docs), str(src), per_class=2, classes=["3", "wrong-number"], tmp_root=scratch(tmp_path))
     assert [r.cls.key for r in res.rows] == ["wrong-number", "invented-file"]
     with pytest.raises(ValueError):
-        run_planted(str(docs), str(src), classes=["11"])
+        run_planted(str(docs), str(src), classes=["12"])
     with pytest.raises(ValueError):
         run_planted(str(docs), str(src), per_class=0)
 
@@ -206,13 +206,14 @@ def test_every_string_in_the_json_is_a_fixed_word(tmp_path: Path, capsys: pytest
     data = json.loads(capsys.readouterr().out)
     values = {c.key for c in CLASSES} | {x for c in CLASSES for x in c.expected} | {c.limit for c in CLASSES if c.limit}
     values |= set(REASONS)                                          # the reason words are keys of "excluded" and "not_eligible"
-    values |= {"A1a", "A1b", "A2", "A3", "B3", "C1", "C2", "measured", "not_measured", "not_applicable", "absent",
-               "docugen.quality.bench planted", "DQP-0.2.0", "DQ-0.2.0", "node_read", "node_plain", "unclassified",
+    values |= {"A1a", "A1b", "A2", "A3", "A4", "B1", "B2", "B3", "C1", "C2", "measured", "not_measured", "not_applicable", "absent",
+               "docugen.quality.bench planted", "DQP-0.3.0", "DQ-0.3.0", "node_read", "node_plain", "unclassified",
                "snake", "camel", "env", "word", "integer", "cited-path", "named-path", "forward", "backward", "beyond-end",
-               "target", "anchor", "def-gone", "def-residual", "route-key", "negation", "node", "edge"}
+               "target", "anchor", "def-gone", "def-residual", "route-key", "negation", "node", "edge", "py-route", "py-cli",
+               "openapi-path"}
     schema = {"tool", "version", "scorer_version", "seed", "per_class", "min_planted", "max_miss_bound", "confidence",
               "baseline", "classes", "score", "evidence", "components", "status", "k", "n", "value", "number", "class",
-              "expected", "limit", "sites", "sites_below_min", "planted", "rejected", "detected", "missed", "miss_rate",
+              "expected", "variant_expected", "limit", "sites", "sites_below_min", "planted", "rejected", "detected", "missed", "miss_rate",
               "upper_bound", "meets", "overall_fell", "moved", "turned_not_measured", "variants", "expected_baseline",
               "candidates", "excluded", "max_misses_allowed", "population", "statements", "cited", "testable",
               "fully_supported", "eligible_hosts", "not_eligible", "documents", "documents_skipped", "diagram_sources",
@@ -234,7 +235,7 @@ def test_every_string_in_the_json_is_a_fixed_word(tmp_path: Path, capsys: pytest
     walk(data, vals, keys)
     assert set(vals) <= values, set(vals) - values
     assert set(keys) <= schema | values, set(keys) - schema - values              # keys are schema words, class keys, ids, variants
-    assert data["seed"] == 0 and data["per_class"] == 3 and data["scorer_version"] == "DQ-0.2.0"
+    assert data["seed"] == 0 and data["per_class"] == 3 and data["scorer_version"] == "DQ-0.3.0"
     assert {row_["class"] for row_ in data["classes"]} == {c.key for c in CLASSES}
     assert data["baseline"]["components"]["A1b"]["status"] == "measured"
 
@@ -243,7 +244,7 @@ def test_the_text_output_prints_the_seed_the_table_and_the_limits(tmp_path: Path
     docs, src = bulk(tmp_path)
     assert bench.main(["planted", "--docs", str(docs), "--source", str(src), "--per-class", "30", "--seed", "21"]) == 0
     text = capsys.readouterr().out
-    assert "seed 21" in text and "per-class 30" in text and "DQP-0.2.0" in text and "scorer DQ-0.2.0" in text
+    assert "seed 21" in text and "per-class 30" in text and "DQP-0.3.0" in text and "scorer DQ-0.3.0" in text
     assert "limit (token_scorer)" in text and "limit (no_component)" in text
     assert "24 sites, fewer than 30: cannot meet" in text                              # the links
     assert text.count("\n") > 12 and "wrong-identifier" in text and "meets" in text
@@ -362,7 +363,7 @@ def test_the_text_prints_the_population_once_above_the_table_and_an_excluded_lin
     header = next(ln for ln in text.split("\n") if ln.startswith(" #  class"))
     assert " cand " in header and " sites " in header
     excluded = [ln for ln in text.split("\n") if ": excluded: " in ln]
-    assert len(excluded) == 10 and [ln.split()[1] for ln in excluded] == [c.key + ":" for c in CLASSES]
+    assert len(excluded) == len(CLASSES) == 11 and [ln.split()[1] for ln in excluded] == [c.key + ":" for c in CLASSES]
     # one line per class, from the trees: the 12 helper names, the two numbers (10 and 11) in the list items, all 24 statements
     assert "wrong-identifier: excluded: uncited 12\n" in text and "wrong-number: excluded: uncited 2\n" in text
     assert "negated-sentence: excluded: uncited 24\n" in text and "shifted-range-out: excluded: none\n" in text

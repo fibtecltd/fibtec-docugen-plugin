@@ -14,7 +14,7 @@ def measured(cid: str, value: float, k: int = 10, n: int = 10) -> Component:
 
 
 def all_good(**over: float) -> list[Component]:
-    vals = {"A1a": 0.95, "A1b": 0.95, "A2": 0.95, "A3": 0.95, "B3": 0.95, "C1": 0.95, "C2": 0.95}
+    vals = {cid: 0.95 for cid in DEFAULT_WEIGHTS}
     vals.update(over)
     return [measured(cid, v) for cid, v in vals.items()]
 
@@ -79,37 +79,47 @@ def test_detail_carries_only_counts_flags_and_short_fixed_words() -> None:
 
 
 # ── aggregate ────────────────────────────────────────────────────────────────────────────────────────────────
+def ten(**over: float | None) -> list[Component]:
+    """Every component of DQ-0.3.0: a value, or None for not_measured. The base values are 0.9, 0.8, 0.7 ... in table order."""
+    base = dict(zip(DEFAULT_WEIGHTS, (0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 1.0, 0.5), strict=True))
+    base.update(over)
+    return [Component.not_measured(cid, "x") if v is None else measured(cid, v) for cid, v in base.items()]
+
+
+TEN_SUM = 0.9 * 5 + 0.8 * 15 + 0.7 * 15 + 0.6 * 10 + 0.5 * 10 + 0.4 * 20 + 0.3 * 5 + 0.2 * 5 + 1.0 * 5 + 0.5 * 10
+
+
+def test_the_table_is_the_ten_components_in_output_order_and_weighs_100() -> None:
+    assert list(DEFAULT_WEIGHTS) == ["A1a", "A1b", "A2", "A3", "A4", "B1", "B2", "B3", "C1", "C2"]
+    assert DEFAULT_WEIGHTS["B1"] == 20.0 and DEFAULT_WEIGHTS["A4"] == 10.0 and DEFAULT_WEIGHTS["B2"] == 5.0
+    assert sum(DEFAULT_WEIGHTS.values()) == 100.0
+
+
 def test_weighted_mean_of_measured_components() -> None:
-    comps = [measured("A1a", 0.9), measured("A1b", 0.8), measured("A2", 0.7), measured("A3", 0.6), measured("B3", 0.4),
-             measured("C1", 1.0), measured("C2", 0.5)]
-    r = aggregate(comps)
-    assert r.version == VERSION == "DQ-0.2.0"
-    assert r.score == pytest.approx((0.9 * 5 + 0.8 * 15 + 0.7 * 15 + 0.6 * 10 + 0.4 * 5 + 1.0 * 5 + 0.5 * 10) / 65)
+    r = aggregate(ten())
+    assert r.version == VERSION == "DQ-0.3.0"
+    assert r.score == pytest.approx(TEN_SUM / 100)
     assert r.evidence == 1.0 and r.caps_applied == ()
 
 
 def test_not_applicable_never_counts_as_zero() -> None:
-    comps = [measured("A1a", 0.9), measured("A1b", 0.8), measured("A2", 0.7), measured("A3", 0.6), measured("B3", 0.4),
-             Component.not_applicable("C1"), measured("C2", 0.5)]
+    comps = [Component.not_applicable(c.id) if c.id in ("B1", "A4") else c for c in ten()]
     r = aggregate(comps)
-    assert r.score == pytest.approx((0.9 * 5 + 0.8 * 15 + 0.7 * 15 + 0.6 * 10 + 0.4 * 5 + 0.5 * 10) / 60)
-    assert r.score > (0.9 * 5 + 0.8 * 15 + 0.7 * 15 + 0.6 * 10 + 0.4 * 5 + 0.5 * 10) / 65     # it would be lower if C1 had been a 0
+    rest = TEN_SUM - 0.4 * 20 - 0.5 * 10
+    assert r.score == pytest.approx(rest / 70)
+    assert r.score > rest / 100                                          # it would be lower if B1 and A4 had been 0
     assert r.evidence == 1.0                                              # nothing applicable is missing
 
 
 def test_not_measured_never_counts_as_zero_or_one_but_lowers_evidence() -> None:
-    comps = [measured("A1a", 0.9), measured("A1b", 0.8), measured("A2", 0.7), measured("A3", 0.6), measured("B3", 0.4),
-             Component.not_measured("C1", "too_few"), measured("C2", 0.5)]
-    r = aggregate(comps)
-    assert r.score == pytest.approx((0.9 * 5 + 0.8 * 15 + 0.7 * 15 + 0.6 * 10 + 0.4 * 5 + 0.5 * 10) / 60)
-    assert r.evidence == pytest.approx(60 / 65)
+    r = aggregate(ten(C1=None, B2=None))
+    assert r.score == pytest.approx((TEN_SUM - 0.3 * 5 - 1.0 * 5) / 90)
+    assert r.evidence == pytest.approx(90 / 100)
 
 
 def test_evidence_below_point_seven_gives_no_score() -> None:
-    comps = [measured("A1a", 0.9), measured("A1b", 0.8), Component.not_measured("A2", "x"), measured("A3", 0.6),
-             Component.not_measured("B3", "x"), Component.not_measured("C1", "x"), measured("C2", 0.5)]
-    r = aggregate(comps)
-    assert r.evidence == pytest.approx(40 / 65) and r.evidence < MIN_EVIDENCE
+    r = aggregate(ten(A2=None, B1=None, A4=None))
+    assert r.evidence == pytest.approx(55 / 100) and r.evidence < MIN_EVIDENCE
     assert r.score is None and r.score_uncapped is None and r.caps_applied == ()
 
 
@@ -130,7 +140,7 @@ def test_nothing_measured_is_no_score() -> None:
 
 def test_a_missing_component_counts_as_not_measured() -> None:
     r = aggregate([measured("A1a", 0.9), measured("A1b", 0.8), measured("A2", 0.7), measured("C1", 1.0)])
-    assert r.evidence == pytest.approx(40 / 65)       # the weights of A3, B3 and C2 (25) are applicable and not measured
+    assert r.evidence == pytest.approx(40 / 100)      # the weights of A3, A4, B1, B2, B3 and C2 (60) are applicable and not measured
 
 
 def test_unknown_or_duplicate_component_is_an_error() -> None:
@@ -142,7 +152,7 @@ def test_unknown_or_duplicate_component_is_an_error() -> None:
 
 def test_cap_on_support_is_a_minimum() -> None:
     r = aggregate(all_good(A1b=0.4))
-    assert r.score_uncapped == pytest.approx((0.95 * 50 + 0.4 * 15) / 65)
+    assert r.score_uncapped == pytest.approx((0.95 * 85 + 0.4 * 15) / 100)
     assert r.score == 0.5 and r.caps_applied == ("A1<0.5",)
 
 
@@ -158,14 +168,12 @@ def test_caps_are_minimums_not_products() -> None:
 
 
 def test_a_cap_does_not_raise_a_low_score() -> None:
-    r = aggregate([measured("A1a", 0.1), measured("A1b", 0.4), measured("A2", 0.1), measured("A3", 0.1), measured("B3", 0.1),
-                   measured("C1", 0.1), measured("C2", 0.1)])
+    r = aggregate(all_good(**{cid: 0.1 for cid in DEFAULT_WEIGHTS if cid != "A1b"}, A1b=0.4))
     assert r.score == pytest.approx(r.score_uncapped) and r.score < 0.5 and r.caps_applied == ()
 
 
 def test_no_cap_when_the_capped_component_was_not_measured() -> None:
-    r = aggregate([measured("A1a", 0.95), Component.not_measured("A1b", "x"), measured("A2", 0.95), measured("A3", 0.95),
-                   measured("B3", 0.95), measured("C1", 0.95), measured("C2", 0.95)])
+    r = aggregate([Component.not_measured(c.id, "x") if c.id == "A1b" else c for c in all_good()])
     assert r.score == pytest.approx(0.95) and r.caps_applied == ()
     assert {c.component for c in CAPS} == {"A1b", "A2"}
 
@@ -176,7 +184,7 @@ def test_threshold_values_do_not_trigger_the_caps() -> None:
 
 
 def test_custom_weights_and_the_flag() -> None:
-    w = {"A1a": 0.0, "A1b": 1.0, "A2": 0.0, "A3": 0.0, "B3": 0.0, "C1": 0.0, "C2": 0.0}
+    w = {cid: 0.0 for cid in DEFAULT_WEIGHTS} | {"A1b": 1.0}
     r = aggregate(all_good(A1b=0.9), w, weights_custom=True)
     assert r.score == pytest.approx(0.9) and r.weights_custom and r.weights["A1b"] == 1.0
     assert aggregate(all_good()).weights_custom is False
@@ -185,31 +193,33 @@ def test_custom_weights_and_the_flag() -> None:
 def test_to_dict_is_json_with_weights() -> None:
     d = aggregate(all_good()).to_dict()
     json.dumps(d)
-    assert d["version"] == "DQ-0.2.0" and [c["id"] for c in d["components"]] == list(DEFAULT_WEIGHTS)  # type: ignore[union-attr]
+    assert d["version"] == "DQ-0.3.0" and [c["id"] for c in d["components"]] == list(DEFAULT_WEIGHTS)  # type: ignore[union-attr]
     assert all("weight" in c for c in d["components"])  # type: ignore[union-attr]
 
 
 # ── weights file ─────────────────────────────────────────────────────────────────────────────────────────────
 def test_weights_file_replaces_the_table(tmp_path: Path) -> None:
     p = tmp_path / "w.json"
-    p.write_text(json.dumps({"A1a": 1, "A1b": 2, "A2": 3, "A3": 6, "B3": 7, "C1": 4, "C2": 5}))
-    assert load_weights(str(p)) == {"A1a": 1.0, "A1b": 2.0, "A2": 3.0, "A3": 6.0, "B3": 7.0, "C1": 4.0, "C2": 5.0}
+    p.write_text(json.dumps({"A1a": 1, "A1b": 2, "A2": 3, "A3": 6, "A4": 8, "B1": 9, "B2": 10, "B3": 7, "C1": 4, "C2": 5}))
+    assert load_weights(str(p)) == {"A1a": 1.0, "A1b": 2.0, "A2": 3.0, "A3": 6.0, "A4": 8.0, "B1": 9.0, "B2": 10.0, "B3": 7.0,
+                                    "C1": 4.0, "C2": 5.0}
     assert list(load_weights(str(p))) == list(DEFAULT_WEIGHTS)
 
 
-ALL7 = '"A1a": 1, "A1b": 1, "A2": 1, "A3": 1, "B3": 1, "C1": 1, "C2": 1'
+ALL10 = '"A1a": 1, "A1b": 1, "A2": 1, "A3": 1, "A4": 1, "B1": 1, "B2": 1, "B3": 1, "C1": 1, "C2": 1'
 
 
 @pytest.mark.parametrize("content", [
     "not json", "[1, 2]", "{}", '{"A1a": 1}',
-    '{"A1a": 1, "A1b": 1, "A2": 1, "C1": 1, "C2": 1}',                    # the five ids of DQ-0.1.0: A3 and B3 are missing
-    '{"A1a": 1, "A1b": 1, "A2": 1, "A3": 1, "C1": 1, "C2": 1}',          # B3 is missing
-    '{' + ALL7 + ', "Z9": 1}',                                           # an id this version does not have
-    '{"A1a": -1, "A1b": 1, "A2": 1, "A3": 1, "B3": 1, "C1": 1, "C2": 1}',
-    '{"A1a": true, "A1b": 1, "A2": 1, "A3": 1, "B3": 1, "C1": 1, "C2": 1}',
-    '{"A1a": "5", "A1b": 1, "A2": 1, "A3": 1, "B3": 1, "C1": 1, "C2": 1}',
-    '{"A1a": 0, "A1b": 0, "A2": 0, "A3": 0, "B3": 0, "C1": 0, "C2": 0}',
-    '{"A1a": NaN, "A1b": 1, "A2": 1, "A3": 1, "B3": 1, "C1": 1, "C2": 1}',
+    '{"A1a": 1, "A1b": 1, "A2": 1, "C1": 1, "C2": 1}',                    # the five ids of DQ-0.1.0
+    '{"A1a": 1, "A1b": 1, "A2": 1, "A3": 1, "B3": 1, "C1": 1, "C2": 1}',  # the seven of DQ-0.2.0: A4, B1 and B2 are missing
+    '{' + ALL10.replace('"B1": 1, ', "") + '}',                           # B1 is missing
+    '{' + ALL10 + ', "Z9": 1}',                                           # an id this version does not have
+    '{' + ALL10.replace('"A1a": 1', '"A1a": -1') + '}',
+    '{' + ALL10.replace('"A1a": 1', '"A1a": true') + '}',
+    '{' + ALL10.replace('"A1a": 1', '"A1a": "5"') + '}',
+    '{' + ALL10.replace(": 1", ": 0") + '}',
+    '{' + ALL10.replace('"A1a": 1', '"A1a": NaN') + '}',
 ])
 def test_bad_weights_files_are_refused(tmp_path: Path, content: str) -> None:
     p = tmp_path / "w.json"

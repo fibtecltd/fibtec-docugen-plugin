@@ -18,7 +18,11 @@ recorded apart and never count as a detection.
 
 Classes 8 (negation) and 10 (a swapped edge) have NO expected component: they are limits of the scorer, planted so that
 their size is known. Class 9 (a renamed diagram node) is read by A3, which looks up the identifier-shaped labels of a
-diagram's nodes. Nothing here prints a word of a document or of the source: results are counts and ids.
+diagram's nodes. Class 7 (a removed definition) expects a component PER VARIANT: A2 when the name is gone from the whole
+source, A4 when a route key of the contract is removed (a route the documents still state), and none when the name is still
+written elsewhere (a limit). Class 11 (an added definition) puts a route or a command that no document mentions into a copy
+of the SOURCE and expects B1, whose set of items grew by one that is not covered. Nothing here prints a word of a document or
+of the source: results are counts and ids.
 """
 
 from __future__ import annotations
@@ -44,10 +48,11 @@ from .fs import (MAX_DOC_BYTES, MAX_FILE_BYTES, Budget, BudgetExceeded, Listing,
 from .mdparse import INLINE_LINK, ParsedDoc, Unit, parse_markdown
 from .model import MEASURED, NOT_MEASURED, Result
 from .score import _mount_for, score as run_scorer
+from .surface import _PY_RECV, _in_non_system_dir, _is_test_file
 from .tokens import (CITATION_RE, Citation, IdentToken, count_words, find_citations, fragments, identifier_tokens,
                      named_by_citation, support_tokens)
 
-PLANTED_VERSION = "DQP-0.2.0"        # names the classes, the site rules and the mutations together
+PLANTED_VERSION = "DQP-0.3.0"        # names the classes, the site rules and the mutations together
 
 MIN_SHIFT = 40                       # a range shifted "inside" the file moves by at least this many lines
 DIAGRAM_EXTENSIONS = diagrams.DIAGRAM_EXTENSIONS    # one list: the scorer and the planter read the same diagram files
@@ -66,6 +71,15 @@ class PlantClass:
     key: str
     expected: tuple[str, ...]        # components that must fall; () means no component can see this class
     limit: str | None = None         # None, or why nothing is expected to move
+    # per variant: the components that must fall for a plant of that variant (a variant not listed expects ``expected``);
+    # () is a variant no component can see: a documented limit of the scorer, planted so that its size is known
+    by_variant: tuple[tuple[str, tuple[str, ...]], ...] = ()
+
+    def expected_for(self, variant: str | None) -> tuple[str, ...]:
+        for name, comps in self.by_variant:
+            if name == variant:
+                return comps
+        return self.expected
 
 
 CLASSES: tuple[PlantClass, ...] = (
@@ -75,10 +89,12 @@ CLASSES: tuple[PlantClass, ...] = (
     PlantClass(4, "shifted-range-in", ("A1b",)),
     PlantClass(5, "shifted-range-out", ("A1a",)),
     PlantClass(6, "broken-link", ("C1",)),
-    PlantClass(7, "removed-definition", ("A2",)),
+    PlantClass(7, "removed-definition", ("A2", "A4"), by_variant=(
+        ("def-gone", ("A2",)), ("def-residual", ()), ("route-key", ("A4",)))),
     PlantClass(8, "negated-sentence", (), LIMIT_TOKEN_SCORER),
     PlantClass(9, "diagram-renamed-node", ("A3",)),
     PlantClass(10, "diagram-swapped-edge", (), LIMIT_NO_COMPONENT),
+    PlantClass(11, "added-definition", ("B1",)),
 )
 CLASS_BY_KEY = {c.key: c for c in CLASSES}
 
@@ -413,6 +429,10 @@ REASONS: tuple[str, ...] = (
     # about a sentence and a diagram
     "no_auxiliary", "tokens_changed", "no_edge", "self_edge", "edge_not_parsed",
     "handle_only",               # the name is only a handle: the node shows another text, so renaming it changes no label
+    # about an added definition
+    "not_system_code",           # a file the scorer does not read as the system (tests, docs, examples, vendored, build output)
+    "no_host_shape",             # the host line has no indented operation below it, so a route cannot be added beside it
+    "receiver_not_read",         # a route decorator on a name the scorer does not take for a router: it reads none in this file
 )
 _REASON_SET = frozenset(REASONS)
 
@@ -1102,6 +1122,115 @@ def _sites_renamed_node(c: Corpus, seed: int) -> Found:
     return found
 
 
+# ── class 11: added definition (in a copy of the SOURCE) ─────────────────────────────────────────────────────
+# Candidates: each (source file, kind of host) where a route or a command can be added: a Python file with a route decorator
+# at the left margin, a Python file with an ``add_parser`` call that is a whole statement, an OpenAPI YAML file with a path
+# key. The plant adds one route or command with a name no text of either tree holds, so that no document can mention it.
+_HOST_ROUTE = re.compile(
+    r"^@(?P<recv>[A-Za-z_]\w{0,60})\.(?P<verb>get|post|put|delete|patch|route)\([ \t]*(?:path[ \t]*=[ \t]*)?[\"']/")
+_HOST_PARSER = re.compile(
+    r"^(?P<ind>[ \t]*)(?:[A-Za-z_]\w*[ \t]*=[ \t]*)?(?P<recv>[A-Za-z_]\w{0,60})\.add_parser\([ \t]*[\"'][^\"'\n]{1,60}[\"'][^\n]{0,300}\)[ \t]*$")
+_OPENAPI_ROOT = re.compile(r"^[\"']?(?:openapi|swagger)[\"']?[ \t]*:", re.M)
+
+
+def _added_name(c: Corpus, rng: random.Random) -> str | None:
+    for _ in range(8):
+        name = "dq" + _suffix(rng, 8)
+        if c.novel(name):
+            return name
+    return None
+
+
+def _host_added_route(c: Corpus, rel: str, lines: list[str], rng: random.Random, found: Found) -> None:
+    for i, line in enumerate(lines, 1):
+        m = _HOST_ROUTE.match(line)
+        if m is None:
+            continue
+        if _in_non_system(rel):
+            found.add("not_system_code")
+        elif not _PY_RECV.match(m.group("recv")):
+            found.add("receiver_not_read")
+        else:
+            name = _added_name(c, rng)
+            if name is None:
+                found.add("no_new_name")
+                return
+            verb = "route" if m.group("verb") == "route" else "get"
+            last = len(lines)
+            text = f'\n\n@{m.group("recv")}.{verb}("/{name}")\ndef {name}():\n    return None\n'
+            found.add(Plant("added-definition", "py-route", (Edit(
+                "source", rel, last, len(lines[-1]), len(lines[-1]), "", text),), f"{rel}:{i:06d}:py-route"))
+        return                                   # one candidate per file and kind: the first host line decides
+
+
+def _host_added_command(c: Corpus, rel: str, lines: list[str], rng: random.Random, found: Found) -> None:
+    for i, line in enumerate(lines, 1):
+        m = _HOST_PARSER.match(line)
+        if m is None or line.count("(") != line.count(")"):
+            continue
+        if _in_non_system(rel):
+            found.add("not_system_code")
+        else:
+            name = _added_name(c, rng)
+            if name is None:
+                found.add("no_new_name")
+                return
+            new = f'{m.group("ind")}{m.group("recv")}.add_parser("{name}")'
+            found.add(Plant("added-definition", "py-cli", (Edit(
+                "source", rel, i, 0, len(line), line, line + "\n" + new),), f"{rel}:{i:06d}:py-cli"))
+        return
+
+
+def _host_added_path(c: Corpus, rel: str, lines: list[str], rng: random.Random, found: Found) -> None:
+    if not any(_OPENAPI_ROOT.match(ln) for ln in lines):
+        return
+    in_paths = False
+    for i, line in enumerate(lines, 1):
+        if re.match(r"^paths:\s*$", line):
+            in_paths = True
+            continue
+        if in_paths and line[:1] not in (" ", "\t", "#", "") and line.strip():
+            in_paths = False
+        km = _ROUTE_KEY.match(line) if in_paths else None
+        if km is None:
+            continue
+        if _in_non_system(rel):
+            found.add("not_system_code")
+            return
+        name = _added_name(c, rng)
+        following = next((ln for ln in lines[i:] if ln.strip()), "")
+        method_indent = following[:len(following) - len(following.lstrip(" \t"))]
+        if name is None or not method_indent or len(method_indent) <= len(km.group("ind")):
+            found.add("no_new_name" if name is None else "no_host_shape")
+            return
+        ind = km.group("ind")
+        new = f"{ind}/{name}:\n{method_indent}get:\n{method_indent}  operationId: {name}\n"
+        found.add(Plant("added-definition", "openapi-path", (Edit(
+            "source", rel, i, 0, len(line), line, new + line),), f"{rel}:{i:06d}:openapi-path"))
+        return
+
+
+def _in_non_system(rel: str) -> bool:
+    """A file the scorer does not read as the system: the scorer's own rule, because that is where its items come from."""
+    return _in_non_system_dir(rel) or _is_test_file(rel)
+
+
+def _sites_added_definition(c: Corpus, seed: int) -> Found:
+    found = Found()
+    for rel, text in c.source_texts():
+        ext = rel.rpartition(".")[2].lower()
+        if ext not in ("py", "yaml", "yml"):
+            continue
+        lines = _split_lines(text)
+        rng = _rng(seed, "added-definition", rel)
+        if ext == "py":
+            _host_added_route(c, rel, lines, rng, found)
+            _host_added_command(c, rel, lines, rng, found)
+        else:
+            _host_added_path(c, rel, lines, rng, found)
+    return found
+
+
 GENERATORS: dict[str, Callable[[Corpus, int], Found]] = {
     "wrong-identifier": _sites_wrong_identifier,
     "wrong-number": _sites_wrong_number,
@@ -1113,6 +1242,7 @@ GENERATORS: dict[str, Callable[[Corpus, int], Found]] = {
     "negated-sentence": _sites_negated_sentence,
     "diagram-renamed-node": _sites_renamed_node,
     "diagram-swapped-edge": _sites_swapped_edge,
+    "added-definition": _sites_added_definition,
 }
 
 
@@ -1231,7 +1361,9 @@ class Verdict:
     turned_not_measured: tuple[str, ...]  # components measured before and not measured after: counted apart too
 
 
-def judge(cls: PlantClass, before: Result, after: Result) -> Verdict:
+def judge(cls: PlantClass, before: Result, after: Result, variant: str | None = None) -> Verdict:
+    """``variant`` is the plant's: a class may expect a different component for each of its variants."""
+    expected = cls.expected_for(variant)
     b = {c.id: c for c in before.components}
     moved: list[str] = []
     turned: list[str] = []
@@ -1243,7 +1375,7 @@ def judge(cls: PlantClass, before: Result, after: Result) -> Verdict:
             turned.append(comp.id)
         elif comp.status == MEASURED and comp.value is not None and was.value is not None and comp.value < was.value:
             moved.append(comp.id)
-    detected = any(i in cls.expected for i in moved)
+    detected = any(i in expected for i in moved)
     fell = before.score is not None and after.score is not None and after.score < before.score
     return Verdict(detected, tuple(sorted(moved)), fell, tuple(sorted(turned)))
 
@@ -1252,4 +1384,4 @@ def run_plant(c: Corpus, plant: Plant, before: Result, tmp_root: str | None = No
     """Make the plant in a temporary copy, score the copy, remove it, and judge the change."""
     with temp_world(c, plant, tmp_root) as (docs, src):
         after = run_scorer(docs, src, docs_mount=c.mount).result
-    return judge(CLASS_BY_KEY[plant.cls], before, after)
+    return judge(CLASS_BY_KEY[plant.cls], before, after, plant.variant)

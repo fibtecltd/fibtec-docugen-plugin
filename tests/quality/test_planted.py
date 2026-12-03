@@ -104,15 +104,18 @@ def changed_lines(before: Path, after: Path, rel: str) -> list[tuple[int, str, s
 
 
 # ── the classes ──────────────────────────────────────────────────────────────────────────────────────────────
-def test_the_classes_are_the_ten_of_the_brief() -> None:
+def test_the_classes_are_the_eleven_of_the_brief() -> None:
     assert [(c.number, c.key) for c in CLASSES] == [
         (1, "wrong-identifier"), (2, "wrong-number"), (3, "invented-file"), (4, "shifted-range-in"),
         (5, "shifted-range-out"), (6, "broken-link"), (7, "removed-definition"), (8, "negated-sentence"),
-        (9, "diagram-renamed-node"), (10, "diagram-swapped-edge")]
+        (9, "diagram-renamed-node"), (10, "diagram-swapped-edge"), (11, "added-definition")]
     assert {c.key: c.expected for c in CLASSES} == {
         "wrong-identifier": ("A1b", "A2"), "wrong-number": ("A1b",), "invented-file": ("A1a", "A2"),
-        "shifted-range-in": ("A1b",), "shifted-range-out": ("A1a",), "broken-link": ("C1",), "removed-definition": ("A2",),
-        "negated-sentence": (), "diagram-renamed-node": ("A3",), "diagram-swapped-edge": ()}
+        "shifted-range-in": ("A1b",), "shifted-range-out": ("A1a",), "broken-link": ("C1",), "removed-definition": ("A2", "A4"),
+        "negated-sentence": (), "diagram-renamed-node": ("A3",), "diagram-swapped-edge": (), "added-definition": ("B1",)}
+    # only class 7 expects a different component per variant
+    assert {c.key: dict(c.by_variant) for c in CLASSES if c.by_variant} == {
+        "removed-definition": {"def-gone": ("A2",), "def-residual": (), "route-key": ("A4",)}}
     assert {c.key for c in CLASSES if c.limit} == {"negated-sentence", "diagram-swapped-edge"}      # a renamed node is read by A3
 
 
@@ -356,7 +359,7 @@ def test_the_same_seed_and_trees_give_the_same_plants(tmp_path: Path) -> None:
     docs, src = bulk(tmp_path)
     a = snapshot(corpus_of(docs, src), 11)
     b = snapshot(corpus_of(docs, src), 11)
-    assert a == b and all(len(v) > 0 for v in a.values())
+    assert a == b and all(len(v) > 0 for k, v in a.items() if k != "added-definition")      # `bulk` has no route or command to add beside
 
 
 def test_another_seed_gives_other_plants(tmp_path: Path) -> None:
@@ -756,12 +759,12 @@ def test_the_population_counts_what_it_could_not_read(tmp_path: Path) -> None:
 FIXTURE_CANDIDATES_AND_SITES = {
     "wrong-identifier": (35, 30), "wrong-number": (5, 5), "invented-file": (23, 20), "shifted-range-in": (18, 0),
     "shifted-range-out": (19, 19), "broken-link": (14, 14), "removed-definition": (28, 13), "negated-sentence": (26, 6),
-    "diagram-renamed-node": (0, 0), "diagram-swapped-edge": (0, 0)}
+    "diagram-renamed-node": (0, 0), "diagram-swapped-edge": (0, 0), "added-definition": (2, 2)}
 
 
 def test_the_site_rules_are_frozen_with_the_version(fixture_copy: tuple[Path, Path]) -> None:
     c = corpus_of(*fixture_copy)
-    assert P.PLANTED_VERSION == "DQP-0.2.0"
+    assert P.PLANTED_VERSION == "DQP-0.3.0"
     assert {k: tally(c, k)[:2] for k in CLASS_BY_KEY} == FIXTURE_CANDIDATES_AND_SITES
 
 
@@ -821,3 +824,126 @@ def test_plain_words_and_unclassified_diagrams_are_planted_and_missed_as_limits(
 
 def test_class_nine_counts_on_the_slice_one_fixture_are_unchanged(fixture_copy: tuple[Path, Path]) -> None:
     assert tally(corpus_of(*fixture_copy), "diagram-renamed-node") == (0, 0, {})
+
+
+# ── class 7: a variant expects its own component ─────────────────────────────────────────────────────────────
+def test_a_class_expects_per_variant_and_falls_back_to_its_own_list() -> None:
+    c7 = CLASS_BY_KEY["removed-definition"]
+    assert c7.expected_for("def-gone") == ("A2",) and c7.expected_for("route-key") == ("A4",) and c7.expected_for("def-residual") == ()
+    assert c7.expected_for(None) == c7.expected_for("unknown-variant") == ("A2", "A4")
+    assert CLASS_BY_KEY["wrong-number"].expected_for("integer") == ("A1b",)
+
+
+def test_judge_reads_the_expectation_of_the_plants_variant() -> None:
+    c7 = CLASS_BY_KEY["removed-definition"]
+    before = result(A2=(50, 50), A4=(30, 30))
+    a2_fell, a4_fell = result(A2=(49, 50), A4=(30, 30)), result(A2=(50, 50), A4=(29, 30))
+    assert P.judge(c7, before, a2_fell, "def-gone").detected and not P.judge(c7, before, a4_fell, "def-gone").detected
+    assert P.judge(c7, before, a4_fell, "route-key").detected and not P.judge(c7, before, a2_fell, "route-key").detected
+    residual = P.judge(c7, before, a4_fell, "def-residual")
+    assert not residual.detected and residual.moved == ("A4",)                    # a limit: recorded, never a detection
+    assert P.judge(c7, before, a2_fell).detected and P.judge(c7, before, a4_fell).detected      # no variant: either component
+
+
+def test_a_removed_route_key_that_the_documents_still_state_makes_a4_fall(tmp_path: Path) -> None:
+    n = 12
+    contract = "openapi: 3.0.3\npaths:\n" + "".join(f"  /items{i}:\n    get: {{}}\n" for i in range(n))
+    docs = write_tree(tmp_path / "docs", {"api.md": "# API\n\n| Route |\n|---|\n" + "\n".join(f"| `GET /items{i}` |" for i in range(n)) + "\n"})
+    src = write_tree(tmp_path / "src", {"openapi.yaml": contract})
+    c = corpus_of(docs, src)
+    ch = P.choose(c, CLASS_BY_KEY["removed-definition"], 1, n)
+    assert ch.sites == n and {p.variant for p in ch.plants} == {"route-key"}
+    before = score(str(docs), str(src)).result
+    assert before.component("A4").status == "measured"
+    verdicts = [P.run_plant(c, p, before, scratch(tmp_path)) for p in ch.plants]
+    assert all(v.detected and "A4" in v.moved for v in verdicts)
+
+
+# ── class 11: an added definition that no document mentions ──────────────────────────────────────────────────
+ADDED_API = ('router = APIRouter(prefix="/v1")\n\n@router.post("/sessions")\ndef create_session(): ...\n\n'
+             '@router.get("/sessions/{session_id}")\ndef get_session(): ...\n')
+ADDED_CLI = ("import argparse\np = argparse.ArgumentParser(prog='ops')\ns = p.add_subparsers()\ns.add_parser('start')\n"
+             "s.add_parser('status', help='where it is')\n" + "x = 1\n" * 10)
+ADDED_CONTRACT = "openapi: 3.0.3\npaths:\n  /v1/me:\n    get:\n      summary: me\n  /v1/other:\n    post: {}\n"
+
+
+def added_tree(tmp_path: Path) -> tuple[Path, Path]:
+    src = {"app/api.py": ADDED_API, "scripts/ops.py": ADDED_CLI, "openapi.yaml": ADDED_CONTRACT,
+           "tests/test_api.py": '@router.get("/in-a-test")\ndef t(): ...\n', "lib/cache.py": '@cache.get("/cached")\ndef c(): ...\n',
+           "app/models.py": "class A:\n    pass\n"}
+    docs = {"d.md": "# T\n\nThe route `POST /v1/sessions` creates a session and returns the new record (app/api.py:3-4).\n\n"
+                    "The route `GET /v1/me` is the first of the contract and it takes no parameter (openapi.yaml:3-5).\n"}
+    return write_tree(tmp_path / "docs", docs), write_tree(tmp_path / "src", src)
+
+
+def test_class_eleven_sites_are_the_files_where_a_route_or_a_command_can_be_added(tmp_path: Path) -> None:
+    c = corpus_of(*added_tree(tmp_path))
+    ch = P.choose(c, CLASS_BY_KEY["added-definition"], 1, 10)
+    assert dict(ch.site_variants) == {"openapi-path": 1, "py-cli": 1, "py-route": 1}
+    # candidates: app/api.py, scripts/ops.py, openapi.yaml, tests/test_api.py (a test), lib/cache.py (a router the scorer does not read)
+    assert (ch.candidates, ch.sites) == (5, 3) and dict(ch.excluded) == {"not_system_code": 1, "receiver_not_read": 1}
+    assert ch.sites + sum(n for _, n in ch.excluded) == ch.candidates
+    assert [p.uid.split(":")[0] for p in ch.plants] == ["app/api.py", "openapi.yaml", "scripts/ops.py"]
+
+
+def test_class_eleven_adds_one_definition_with_a_name_no_text_holds(tmp_path: Path) -> None:
+    docs, src = added_tree(tmp_path)
+    c = corpus_of(docs, src)
+    seen = tree_hash(src), tree_hash(docs)
+    plants = {p.variant: p for p in P.choose(c, CLASS_BY_KEY["added-definition"], 3, 10).plants}
+    for variant, plant in plants.items():
+        (e,) = plant.edits
+        assert e.target == "source" and variant in ("py-route", "py-cli", "openapi-path")
+        added = re.findall(r"dq[bcdfghjklmnpqrstvwxz]{8}", e.new or "")
+        assert added and all(c.novel(a) for a in added), variant
+        with P.temp_world(c, plant, scratch(tmp_path)) as (d, s):
+            assert Path(d) == docs.resolve()                                    # the documents are not touched, not even copied
+            before_text = (src / e.path).read_text()
+            after_text = (Path(s) / e.path).read_text()
+            assert after_text.startswith(before_text.rstrip("\n").split("\n")[0]) and len(after_text) > len(before_text)
+            assert compile_ok(e.path, after_text)
+            for rel in seen[0]:
+                if rel != e.path:
+                    assert (Path(s) / rel).read_bytes() == (src / rel).read_bytes()
+    assert (tree_hash(src), tree_hash(docs)) == seen
+
+
+def compile_ok(rel: str, text: str) -> bool:
+    if rel.endswith(".py"):
+        import ast
+
+        ast.parse(text)
+    return True
+
+
+def test_class_eleven_makes_b1_fall_for_each_variant(tmp_path: Path) -> None:
+    docs, src = added_tree(tmp_path)
+    c = corpus_of(docs, src)
+    before = score(str(docs), str(src)).result
+    assert before.component("B1").status == "measured" and before.component("B1").k == 2
+    for plant in P.choose(c, CLASS_BY_KEY["added-definition"], 3, 10).plants:
+        verdict = P.run_plant(c, plant, before, scratch(tmp_path))
+        assert verdict.detected and "B1" in verdict.moved, plant.variant
+    assert list((tmp_path / "scratch").iterdir()) == []
+
+
+def test_class_eleven_is_missed_when_nothing_is_covered_yet(tmp_path: Path) -> None:
+    """B1 reads 0 of n before the plant and 0 of n + 1 after: it did not fall, so the plant is a miss, as the rule says."""
+    docs = write_tree(tmp_path / "docs", {"d.md": "# T\n\nNothing in this sentence names a route or a command of the source.\n"})
+    src = write_tree(tmp_path / "src", {"app/api.py": ADDED_API})
+    c = corpus_of(docs, src)
+    before = score(str(docs), str(src)).result
+    (plant,) = P.choose(c, CLASS_BY_KEY["added-definition"], 1, 5).plants
+    assert before.component("B1").value == 0.0 and not P.run_plant(c, plant, before, scratch(tmp_path)).detected
+
+
+def test_class_eleven_looks_only_where_the_scorer_reads(tmp_path: Path) -> None:
+    src = write_tree(tmp_path / "src", {
+        "docs/api.py": '@router.get("/x")\ndef f(): ...\n', "app/test_x.py": '@router.get("/y")\ndef f(): ...\n',
+        "app/ok.py": "x = 1\n", "app/multi.py": "s.add_parser(\n    'a',\n)\n", "api.yaml": "name: x\npaths:\n  /a:\n    get: {}\n",
+        "flat.yaml": "openapi: 3.0.0\npaths:\n  /a:\n  /b:\n    get: {}\n"})
+    docs = write_tree(tmp_path / "docs", {"d.md": "# T\n"})
+    ch = P.choose(corpus_of(docs, src), CLASS_BY_KEY["added-definition"], 1, 5)
+    assert ch.sites == 0 and dict(ch.excluded) == {"not_system_code": 2, "no_host_shape": 1}
+    # (api.yaml has no ``openapi:`` key: the scorer does not read it as a contract, so it is not a candidate either; flat.yaml
+    # has a path key with no operation under it, so there is no indentation to write one at; the docs/ and test files are skipped)
