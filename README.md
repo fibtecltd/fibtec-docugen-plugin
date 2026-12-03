@@ -251,6 +251,85 @@ surface recall, module coverage, structure.
 python3 -m pytest tests/quality
 ```
 
+### Planted-error benchmark (offline, DQP-0.1.0)
+
+`docugen/quality/planted.py` and `bench.py` measure how often the scorer **misses a known error**: they put one error into
+a temporary copy of the documents (or of the source), score the copy, and compare with the score of the unchanged trees.
+They are the benchmark's tool, not the scorer: they use a **seeded** `random.Random` (the same seed and trees give the same
+plants), make temporary copies (removed when the plant has been scored, also on error), and never edit an input. The
+scorer itself is unchanged and still draws no random number; a test pins that only these two files may import `random`
+and `tempfile`, and only as `random.Random(seed)`.
+
+```bash
+python3 -I -m docugen.quality.bench planted --docs DIR --source DIR [--per-class 30] [--seed N] [--json] [--docs-mount PATH]
+```
+
+| # | Class | One planted error | Expected to fall |
+|---|---|---|---|
+| 1 | `wrong-identifier` | an identifier of a supported, cited statement becomes a name that exists nowhere in the source | `A1b`, `A2` |
+| 2 | `wrong-number` | a number of such a statement becomes one that is not in the cited lines | `A1b` |
+| 3 | `invented-file` | a cited or named repository path becomes a plausible one that does not exist | `A1a`, `A2` |
+| 4 | `shifted-range-in` | a citation range moves 40 or more lines inside its file, to lines that hold no spelling of the statement's names | `A1b` |
+| 5 | `shifted-range-out` | a citation range moves past the file's last line | `A1a` |
+| 6 | `broken-link` | the target (or the anchor) of a relative link that resolved no longer does | `C1` |
+| 7 | `removed-definition` | in a copy of the **source**, the defining line of a documented identifier (or an OpenAPI path key) is deleted | `A2` |
+| 8 | `negated-sentence` | a negation is inserted in a supported, cited statement | none (limit: the scorer reads tokens) |
+| 9, 10 | `diagram-renamed-node`, `diagram-swapped-edge` | a `.mmd` or `.puml` source is mutated | none (limit: no component reads diagrams yet) |
+
+A plant is **missed** unless an expected component is measured both before and after and is strictly lower after. A fall of
+the overall score, and a component that turns `not_measured`, are counted apart and never count as a detection. A class
+**meets** the owner's bar (rating protocol section 5) only with at least 30 plants and an exact one-sided 95% upper bound
+(Clopper-Pearson, `binom_upper`) on the miss rate of at most 10%, that is 0 misses in 30; `max_misses_allowed(n)` gives the
+most misses `n` plants can have (30 allow 0, 60 allow 1, 100 allow 4) and the output states it for `--per-class`. A class
+with fewer than 30 places says so and never meets, and a class that fails is a limit of the scorer, not dropped. Each place
+is chosen where the error is meaningful (a statement the scorer judges fully supported, a citation that holds, a link that
+resolves), and "absent" and "no longer holds" are tested in plain text terms, not with the scorer's own lookups. The output
+is counts, class names, variant names, reason words and component ids: never a word of a document or of the source. Exit
+status is 0 whenever the run completed, 2 on a usage or I/O error.
+
+**What the table shows.** Above it, once, the statements of the documents: all, cited, testable, fully supported at baseline
+(the eligible hosts) and the rest by reason (`uncited`, `untestable`, `unverifiable`, `baseline_not_full`, `multi_line`).
+In it, `cand` is the number of places where a plant of the class could be made before any rule of the class is applied,
+and `sites` the ones that passed every rule; under it, one `excluded:` line per class says by a fixed reason word how many
+candidates each rule dropped, so that `cand = sites + excluded` (a test holds this, and recounts the candidates apart from
+the generators). The unit of a candidate is: a distinct identifier or integer of a statement (classes 1, 2), a citation
+(3 to 5; also each distinct named path for 3), a link target and, for a plain relative link with a fragment, its anchor (6),
+a documented identifier or an OpenAPI path key (7), a statement (8), a node (9) or a line that is an edge or looks like one (10).
+
+**What this does not test.** The plants go only into statements the scorer already judges fully supported and written on
+one line, so the table measures detection on those and says nothing about a statement that is already wrong, uncited, or has
+nothing for the scorer to read. On the trial trees (the DocuGen documents of the `fibtec-docugen-steps` checkout against the
+source snapshot `dq-src-82ca053`) there are 417 statements: 246 cited, 188 testable, 176 fully supported; 171 are uncited, 58
+cited but untestable and 12 scored below 1. Candidates and sites per class there (the same on seeds 1 and 2): 1: 487 and 177; 2: 142 and 46; 3: 548 and 469; 4: 348 and 105;
+5: 371 and 371; 6: 19 and 19; 7: 266 and 72; 8: 417 and 87; 9: 108 and 101; 10: 153 and 139. The largest exclusions are
+class 1 `uncited` 227 and `external_name` 48; class 2 `uncited` 71; class 3 `not_in_source` 78 (a named path that is not a
+file of the source); class 4 `token_in_second_citation` 101, `untestable` 81 and `only_token_is_cited_path` 9 (a shifted
+range is not an error when another citation still holds the name, and a statement whose only token is the cited file's own
+path cannot be seen to lose it); class 7 `no_definition_found` 166 (a documented name with no recognised definition line:
+Python, JS/TS and Go shapes only) and `not_unique_definition` 28. Beyond the exclusions:
+
+- **Class 7** can only be seen by `A2` when the name is gone from the whole source, and `A2` reads neither routes nor
+  definitions. All 72 sites on the trial trees are a definition whose name is still written elsewhere in the source (in
+  the plants read, on 21 to 97 other lines: callers, the TypeScript client, the contract, the source's own `docs/`) or a
+  route key, so none can move `A2`; the output splits them as variants. Deleting the line also shifts later citations, so
+  `A1a`, `A1b` and `C2` may fall, which is recorded under "components that fell" and never counted.
+- **Classes 8, 9 and 10** are limits of the scorer: no component can move (a token scorer does not read negation, and no
+  component reads diagrams yet). They are planted and sized (87, 101 and 139 sites), not rated.
+- Paths with an ALL-CAPS segment after a `/` (`service/README.md`, `infra/README.md`) are placeholders to `A2` and are not
+  checked, so an invented path of that shape is not seen (2 of the 469 class 3 sites).
+- Edge and node syntax is the Mermaid and PlantUML of this repository's own diagrams: an arrow with a label inside it, a
+  start state or a relation is counted as `edge_not_parsed` (14 on the trial trees), not swapped or renamed.
+- The benchmark has no overall time limit (each scoring run has the scorer's 40 s); it was run on Python 3.11, 3.12 and 3.13.
+
+**Versions.** The site rules (what a candidate is, each reason that excludes one, the windows, shifts and name forms) are
+part of `PLANTED_VERSION`. Any change to one of them is a new version, and the version in force when the first rating starts
+is the one that counts. `DQP-0.1.0` is frozen: `tests/quality/test_planted.py` pins its candidates and sites on the slice 1
+fixture, so a change to a rule fails a test and has to be a version bump.
+
+```bash
+python3 -m pytest tests/quality/test_planted.py tests/quality/test_bench.py
+```
+
 ## Tests
 
 ```bash

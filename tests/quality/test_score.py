@@ -354,9 +354,16 @@ def quality_modules() -> list[Path]:
     return sorted(QUALITY.glob("*.py"))
 
 
+# The benchmark's tool (planted.py, bench.py) is not the scorer: it plants errors with a SEEDED random.Random and makes
+# temporary copies. These are the only imports from the forbidden list it may make, and the scorer may not use them.
+BENCH_MODULES = ("planted.py", "bench.py")
+BENCH_EXEMPT = {"planted.py": {"random", "tempfile"}, "bench.py": set()}
+
+
 @pytest.mark.parametrize("path", quality_modules(), ids=lambda p: p.name)
 def test_modules_use_only_the_standard_library_and_no_execution(path: Path) -> None:
     tree = ast.parse(path.read_text(), filename=str(path))
+    exempt = BENCH_EXEMPT.get(path.name, set())
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             mods = [a.name for a in node.names]
@@ -371,7 +378,31 @@ def test_modules_use_only_the_standard_library_and_no_execution(path: Path) -> N
             continue
         for m in mods:
             assert m.split(".")[0] in sys.stdlib_module_names or m == "__future__", (path.name, m)
-            assert m not in FORBIDDEN_IMPORTS and m.split(".")[0] not in FORBIDDEN_IMPORTS, (path.name, m)
+            assert m in exempt or (m not in FORBIDDEN_IMPORTS and m.split(".")[0] not in FORBIDDEN_IMPORTS), (path.name, m)
+
+
+def test_the_scorer_does_not_import_the_benchmark_tools() -> None:
+    """The scorer draws no random number and makes no copy: nothing it imports may reach planted.py or bench.py."""
+    for path in quality_modules():
+        if path.name in BENCH_MODULES:
+            continue
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.ImportFrom) and node.level:
+                names = {(node.module or "").split(".")[0]} | {a.name for a in node.names}
+                assert not names & {"planted", "bench"}, path.name
+            elif isinstance(node, ast.Import):
+                assert not any(a.name.endswith((".planted", ".bench")) for a in node.names), path.name
+
+
+@pytest.mark.parametrize("name", BENCH_MODULES)
+def test_the_benchmark_uses_only_a_seeded_random_generator(name: str) -> None:
+    """Only ``random.Random(seed)``: never the module-level generator, which anything else could reseed or drain."""
+    tree = ast.parse((QUALITY / name).read_text())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            assert node.module != "random", name
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "random":
+            assert node.attr == "Random", (name, node.attr)
 
 
 def test_only_the_budget_reads_a_clock() -> None:
