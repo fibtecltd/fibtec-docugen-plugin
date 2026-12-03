@@ -22,7 +22,8 @@ from dataclasses import dataclass, field
 from urllib.parse import unquote
 
 from ..verify.common import Finding
-from ..verify.md_policy import _AUTOLINK, _CODE_SPAN, _REF_DEF, _SCHEME
+from ..verify.md_policy import _AUTOLINK, _REF_DEF, _SCHEME
+from .codespan import CODE_SPAN as _CODE_SPAN
 from .fs import MAX_DOC_BYTES, Budget, Listing, read_regular
 from .mdparse import INLINE_LINK, ParsedDoc, parse_markdown
 from .model import Component
