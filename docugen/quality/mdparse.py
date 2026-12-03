@@ -30,10 +30,9 @@ _SETEXT = re.compile(r"^ {0,3}(=+|-+)\s*$")
 _IMAGE_LINE = re.compile(r"^\s*!\[[^\]]*\]\([^)]*\)\s*$")
 _REF_DEF_LINE = re.compile(r"^ {0,3}\[[^\]]+\]:\s*\S+")
 _BLOCKQUOTE = re.compile(r"^\s{0,3}(?:>\s?)+")
-_COMMENT = re.compile(r"<!--.*?-->", re.S)
 _SPLIT = re.compile(r"[.!?]\s+(?=[A-Z`*(\[\"“])")
 _ABBREVIATION = re.compile(r"(?:\be\.g|\bi\.e|\bvs|\bcf)\.$", re.I)
-_HTML_ID = re.compile(r"<a\s[^>]*?\b(?:name|id)=[\"']([^\"']+)[\"']", re.I)
+_HTML_ID = re.compile(r"<a\s[^>]{0,300}?\b(?:name|id)=[\"']([^\"']{1,200})[\"']", re.I)
 
 SOURCES_HEADING = "sources"
 
@@ -68,9 +67,40 @@ def heading_is_sources(text: str) -> bool:
     return text.strip().strip(":").strip().lower() == SOURCES_HEADING
 
 
+# An inline link or image, ``[text](target "title")``: group 1 is "!" for an image, group 2 the target. The scorer's own
+# pattern, with every part bounded: ``docugen.verify.md_policy._INLINE_LINK`` has a nested quantifier that is quadratic on a
+# long run of ``[a](``. A link longer than these bounds is not read here (the scorer only counts links; the URL policy is
+# md_policy's, and it is not changed by this).
+INLINE_LINK = re.compile(
+    r"(!?)\[[^\[\]]{0,300}+(?:\[[^\]]{0,100}+\][^\[\]]{0,300}+){0,2}\]\(\s{0,20}+<?([^)\s>]{0,300}+)>?"
+    r"(?:\s+(?:\"[^\"]{0,200}+\"|'[^']{0,200}+'))?\s{0,20}+\)")
+
+
+def blank_comments(text: str) -> str:
+    """``text`` with every ``<!-- ... -->`` replaced by its newlines (so line numbers stay), in ONE linear pass.
+
+    ``re.sub(r"<!--.*?-->")`` is quadratic on many unclosed ``<!--``: each one scans to the end. Here, once no ``-->``
+    follows a ``<!--``, none follows any later one either, so the rest is kept as it is.
+    """
+    out: list[str] = []
+    pos = 0
+    while True:
+        start = text.find("<!--", pos)
+        if start < 0:
+            break
+        end = text.find("-->", start + 4)
+        if end < 0:
+            break
+        out.append(text[pos:start])
+        out.append("\n" * text.count("\n", start, end + 3))
+        pos = end + 3
+    out.append(text[pos:])
+    return "".join(out)
+
+
 def parse_markdown(path: str, text: str) -> ParsedDoc:
     doc = ParsedDoc(path)
-    text = _COMMENT.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+    text = blank_comments(text)
     raw = text.split("\n")
     fence: str | None = None
     kept: list[tuple[int, str]] = []

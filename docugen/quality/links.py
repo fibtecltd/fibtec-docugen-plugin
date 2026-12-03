@@ -22,15 +22,15 @@ from dataclasses import dataclass, field
 from urllib.parse import unquote
 
 from ..verify.common import Finding
-from ..verify.md_policy import _AUTOLINK, _CODE_SPAN, _INLINE_LINK, _REF_DEF, _SCHEME
+from ..verify.md_policy import _AUTOLINK, _CODE_SPAN, _REF_DEF, _SCHEME
 from .fs import MAX_DOC_BYTES, Budget, Listing, read_regular
-from .mdparse import ParsedDoc, parse_markdown
+from .mdparse import INLINE_LINK, ParsedDoc, parse_markdown
 from .model import Component
 
 _LINE_ANCHOR = re.compile(r"l\d+(?:-l\d+)?")
-_MD_LINK_TEXT = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
-_TAG = re.compile(r"<[^>]+>")
-_EMPHASIS_UNDERSCORE = re.compile(r"(?<!\w)_(.+?)_(?!\w)")
+_MD_LINK_TEXT = re.compile(r"!?\[([^\]]{0,500})\]\([^)]{0,1000}\)")
+_TAG = re.compile(r"<[^>]{1,500}>")
+_EMPHASIS_UNDERSCORE = re.compile(r"(?<!\w)_(.{1,200}?)_(?!\w)")
 
 
 def github_slug(heading: str) -> str:
@@ -90,7 +90,7 @@ def check(docs: Sequence[ParsedDoc], docs_listing: Listing, source: Listing, mou
         own = anchors_of(doc)
         for n, line in doc.lines:
             prose = _CODE_SPAN.sub("", line)
-            urls: list[tuple[bool, str]] = [(m.group(1) == "!", m.group(2)) for m in _INLINE_LINK.finditer(prose)]
+            urls: list[tuple[bool, str]] = [(m.group(1) == "!", m.group(2)) for m in INLINE_LINK.finditer(prose)]
             dm = _REF_DEF.match(prose)
             if dm:
                 urls.append((False, dm.group(2)))
