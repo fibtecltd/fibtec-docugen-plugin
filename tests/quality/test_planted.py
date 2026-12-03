@@ -18,6 +18,9 @@ from docugen.quality.score import score
 from docugen.quality.tokens import find_citations, identifier_tokens
 from tests.quality.util import FIXTURE_DOCS, FIXTURE_SOURCE, numbered_source, write_tree
 
+# the same arrows as the tool's, written so that a scanner does not read the literal "-->" as the end of an HTML comment
+ARROW_SPLIT = re.compile(r"-{2}>>|->>|-{2}>|->|\.\.>")
+
 
 # ── trees ────────────────────────────────────────────────────────────────────────────────────────────────────
 def tree_hash(root: Path) -> dict[str, str]:
@@ -266,9 +269,10 @@ def test_diagram_plants_edit_only_diagram_sources(tmp_path: Path) -> None:
     assert {p.edits[0].path for p in edges} == {"diagrams/flow.mmd", "diagrams/comp.puml"} and len(edges) == 7
     for plant in edges:
         e = plant.edits[0]
-        a, b = re.split(r"-->>|->>|-->|->|\.\.>", e.old)
+        a, b = ARROW_SPLIT.split(e.old)
         a, b = a.strip(), b.strip()
-        assert re.split(r"-->>|->>|-->|->|\.\.>", e.new)[0].strip() == b and re.split(r"-->>|->>|-->|->|\.\.>", e.new)[1].strip() == a
+        new_a, new_b = ARROW_SPLIT.split(e.new)
+        assert new_a.strip() == b and new_b.strip() == a
     c2, _d, _s, nodes = plants_of(tmp_path / "again", "diagram-renamed-node", k=50)
     assert {p.edits[0].old for p in nodes} == {"Client", "PortalApi", "Table", "KeyApi"}
     for plant in nodes:

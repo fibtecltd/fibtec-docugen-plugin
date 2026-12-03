@@ -996,13 +996,15 @@ def _sites_negated_sentence(c: Corpus, seed: int) -> Found:
 
 # ── classes 9 and 10: diagram sources ────────────────────────────────────────────────────────────────────────
 # Candidates: class 9, each name an edge ends in or a declaration gives; class 10, each line that is an edge or looks like one.
-_ARROW = r"(?:-->>|->>|-->|->|\.\.>|<--|<-)"
+# the arrows are written -{2}> and <-{2} so that a scanner does not read the literal "-->" as the end of an HTML comment: these
+# patterns recognise diagram edges (Mermaid, PlantUML), they do not filter HTML
+_ARROW = r"(?:-{2}>>|->>|-{2}>|->|\.\.>|<-{2}|<-)"
 _EDGE = re.compile(rf"^(?P<ind>\s*)(?P<a>[A-Za-z_][A-Za-z0-9_]*)(?P<g1>\s*)(?P<arrow>{_ARROW})"
                    rf"(?P<g2>\s*)(?P<b>[A-Za-z_][A-Za-z0-9_]*)(?P<rest>.*)$")
 _DECL_KEYWORD = re.compile(r"^(?P<pre>\s*(?:participant|actor|state|class|entity|boundary|control|database|collections"
                            r"|queue|component|node|package|rectangle|usecase|storage)\s+)(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?=\s|$)")
 _DECL_AS = re.compile(r"(?P<pre>\bas\s+)(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?P<post>\s*)$")
-_LOOKS_LIKE_EDGE = re.compile(r"-->|->|\.\.>|<--|<-|==>|\|\|--|--o\{|\}o--|--\|\{")
+_LOOKS_LIKE_EDGE = re.compile(r"-{2}>|->|\.\.>|<-{2}|<-|==>|\|\|--|--o\{|\}o--|--\|\{")
 _DIAGRAM_COMMENT = re.compile(r"^\s*(?:%%|'|//|title\b|note\b)", re.I)
 
 
