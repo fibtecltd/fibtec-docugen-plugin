@@ -35,13 +35,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from urllib.parse import unquote
 
-from ..verify.md_policy import _CODE_SPAN, _INLINE_LINK, _SCHEME
+from ..verify.md_policy import _CODE_SPAN, _SCHEME
 from . import citations, diagrams, links
 from . import tokens as tk
 from .external_names import is_external
 from .fs import (MAX_DOC_BYTES, MAX_FILE_BYTES, Budget, BudgetExceeded, Listing, ScoreInputError, is_binary_name,
                  list_tree, load_docs, looks_binary, normalise_rel, read_regular)
-from .mdparse import ParsedDoc, Unit, parse_markdown
+from .mdparse import INLINE_LINK, ParsedDoc, Unit, parse_markdown
 from .model import MEASURED, NOT_MEASURED, Result
 from .score import _mount_for, score as run_scorer
 from .tokens import (CITATION_RE, Citation, IdentToken, count_words, find_citations, fragments, identifier_tokens,
@@ -824,7 +824,7 @@ def _sites_broken_link(c: Corpus, seed: int) -> Found:
         own = links.anchors_of(doc)
         for n, line in doc.lines:
             raw = lines[n - 1]
-            matches = list(_INLINE_LINK.finditer(_blank_code(line)))
+            matches = list(INLINE_LINK.finditer(_blank_code(line)))
             if raw.rstrip("\r") != line:
                 found.add("line_not_raw", len(matches))
                 continue
