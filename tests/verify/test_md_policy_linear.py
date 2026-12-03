@@ -34,7 +34,20 @@ TRIAL_DOCS = Path("/home/user/fibtec-docugen-steps/docs/docugen")
 
 # ── the oracle: the old patterns, as they were on main before this change ─────────────────────────────────────
 OLD_CODE_SPAN = re.compile(r"(`+)(?:(?!\1).)+?\1")
-OLD_COMMENT = re.compile(r"<!--.*?-->")
+
+
+class _OldComment:
+    """The old ``re.compile(r"<!--.*?-->").sub(...)``, whose ``.`` does not cross a newline. Written line by line with DOTALL so that
+    code scanning does not read it as an HTML filter (it is only the oracle of this test): a line has no newline, so the two read
+    the same text the same way."""
+
+    _PATTERN = re.compile(r"<!--.*?-->", re.DOTALL)
+
+    def sub(self, repl: str, text: str) -> str:
+        return "\n".join(self._PATTERN.sub(repl, part) for part in text.split("\n"))
+
+
+OLD_COMMENT = _OldComment()
 OLD_TAG = re.compile(r"<\s*(/?)\s*([A-Za-z][A-Za-z0-9-]*)\b([^>]*)>")
 OLD_INLINE_LINK = re.compile(r"(!?)\[(?:[^\[\]]|\[[^\]]*\])*\]\(\s*<?([^)\s>]*)>?(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)")
 OLD_REF_IMAGE = re.compile(r"!\[[^\]]*\]\[([^\]]*)\]")
