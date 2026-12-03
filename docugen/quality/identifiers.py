@@ -19,12 +19,17 @@ is the same as with a full token index, in memory proportional to the documents 
 that would have to be read is over 64 MiB the component is not_measured; a file over 1 MiB is skipped and counted
 (``skipped_large``). When the documents lie inside the source tree they are NOT part of the index: a document
 cannot vouch for itself.
+
+The same index answers A3 (diagram labels): ``check`` takes the tokens the diagrams ask about as ``extra`` and returns
+the ``SourceIndex`` it built, and ``verdict`` is the one rule that says whether a token is in it, so a name in a
+diagram and a name in a sentence are judged by the same lookup. ``extra`` only adds to what is scanned for: A2's own
+numbers do not depend on it.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 
 from ..verify.common import Finding
@@ -50,9 +55,47 @@ class _Seen:
 
 
 @dataclass
+class SourceIndex:
+    """What a scan of the source found for the tokens asked about, and the paths of both trees (for path lookups)."""
+
+    idents: set[str]
+    flags: set[str]
+    names: set[str]
+    suffixes: set[str]
+    top: set[str]
+    files_read: int = 0
+
+
+@dataclass
 class IdentResult:
     component: Component
     findings: list[Finding] = field(default_factory=list)
+    index: SourceIndex | None = None
+
+
+PLACEHOLDER = "placeholder"        # a pattern the author wrote (``{id}``, ``docugen-ENV-box``): not a name, not looked up
+SLASH_IGNORED = "slash_ignored"    # ``a/b`` in a code span whose first part is not in the tree: an alternatives list
+FOUND = "found"
+MISSING = "missing"
+
+
+def verdict(index: SourceIndex, group: str, kind: str, value: str) -> str:
+    """One token against the index: ``placeholder``, ``slash_ignored`` (neither is counted), ``found`` or ``missing``.
+
+    ``group`` is ``ident``, ``flag`` or ``path`` (files, directories and ``a/b`` names); ``kind`` is the token's own
+    kind (``file``, ``dir``, ``slash``, ...).
+    """
+    if fragments(value) is not None:
+        return PLACEHOLDER
+    if group == "path" and kind == "slash" and value.split("/", 1)[0] not in index.top:
+        return SLASH_IGNORED
+    if group == "ident":
+        ok = value in index.idents
+    elif group == "flag":
+        ok = value in index.flags
+    else:
+        ok = value in index.suffixes or (kind == "file" and value.rsplit("/", 1)[-1] in index.names)
+    return FOUND if ok else MISSING
 
 
 def collect(docs: Sequence[ParsedDoc], budget: Budget) -> tuple[dict[tuple[str, str], _Seen], int, int]:
@@ -124,7 +167,8 @@ def scan_source(listing: Listing, idents: set[str], flags: set[str], names: set[
 
 
 def check(docs: Sequence[ParsedDoc], docs_listing: Listing, source: Listing, mount: str, budget: Budget,
-          exclude_prefix: str | None = None) -> IdentResult:
+          exclude_prefix: str | None = None, extra: Iterable[tuple[str, str, str]] = ()) -> IdentResult:
+    """A2 over ``docs``. ``extra`` are (group, kind, value) tokens other checks (A3) want looked up in the same scan."""
     candidate_bytes = source.text_candidate_bytes()
     if candidate_bytes > MAX_TOTAL_BYTES:
         raise OverLimit
@@ -143,33 +187,31 @@ def check(docs: Sequence[ParsedDoc], docs_listing: Listing, source: Listing, mou
     top = {p.split("/", 1)[0] for p in (source.files.keys() | source.dirs)}
     top |= {p.split("/", 1)[0] for p in (docs_listing.files.keys() | docs_listing.dirs)}
     top |= {p.split("/", 1)[0] for p in extra_dirs}
-    idents = {v for (g, v) in seen if g == "ident" and fragments(v) is None}
-    flags = {v for (g, v) in seen if g == "flag"}
+    asked = [(g, info.kind, v) for (g, v), info in seen.items()]
+    asked.extend(extra)
+    idents = {v for (g, _k, v) in asked if g == "ident" and fragments(v) is None}
+    flags = {v for (g, _k, v) in asked if g == "flag"}
     # a file name the tree does not hold may still be a name the code writes (a runtime output such as delivery.json)
-    names = {v.rsplit("/", 1)[-1] for (g, v), info in seen.items()
-             if g == "path" and info.kind == "file" and v not in suffixes and fragments(v) is None}
+    names = {v.rsplit("/", 1)[-1] for (g, k, v) in asked
+             if g == "path" and k == "file" and v not in suffixes and fragments(v) is None}
     found_idents, found_flags, found_names, files_read = scan_source(source, idents, flags, names, budget, exclude_prefix)
+    index = SourceIndex(found_idents, found_flags, found_names, suffixes, top, files_read)
 
     findings: list[Finding] = []
     counts = {"ident": [0, 0], "path": [0, 0], "flag": [0, 0]}     # [checked, found]
     slash_ignored = placeholder_ignored = 0
     occurrences = 0
     for (group, value), info in sorted(seen.items()):
-        if fragments(value) is not None:
+        got = verdict(index, group, info.kind, value)
+        if got == PLACEHOLDER:
             placeholder_ignored += 1          # ``docugen-ENV-box``, ``out/TENANT/SESSION/x.json``: a pattern, not a name
             continue
-        if group == "path" and info.kind == "slash" and value.split("/", 1)[0] not in top:
+        if got == SLASH_IGNORED:
             slash_ignored += 1
             continue
-        if group == "ident":
-            ok = value in found_idents
-        elif group == "flag":
-            ok = value in found_flags
-        else:
-            ok = value in suffixes or (info.kind == "file" and value.rsplit("/", 1)[-1] in found_names)
         counts[group][0] += 1
         occurrences += info.occurrences
-        if ok:
+        if got == FOUND:
             counts[group][1] += 1
         else:
             findings.append(Finding(f"{group}-not-found", "named in the documents, not in the source", info.doc, info.line))
@@ -184,4 +226,4 @@ def check(docs: Sequence[ParsedDoc], docs_listing: Listing, source: Listing, mou
         "occurrences": occurrences, "external_excluded": external_distinct, "external_occurrences": external_occ,
         "slash_ignored": slash_ignored, "placeholder_ignored": placeholder_ignored, "skipped_large": skipped_large, "files_read": files_read,
     }
-    return IdentResult(Component.precision("A2", found, checked, detail), findings)
+    return IdentResult(Component.precision("A2", found, checked, detail), findings, index)

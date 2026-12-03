@@ -21,7 +21,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
-VERSION = "DQ-0.1.0"
+VERSION = "DQ-0.2.0"
 
 Z_90_ONE_SIDED = 1.2816
 MIN_PRECISION_N = 10          # below this a precision-type ratio is not_measured, never a number
@@ -32,14 +32,16 @@ NOT_APPLICABLE = "not_applicable"
 NOT_MEASURED = "not_measured"
 STATUSES = (MEASURED, NOT_APPLICABLE, NOT_MEASURED)
 
-# [PROVISIONAL] The weights are the research report's guess (A 45, C1 5, C2 10 of the checks built in this
-# slice; A1 = 20 is split 5 for existence and 15 for support). They are DATA: one table, replaceable as a
-# whole by a JSON file (``load_weights``). Ids not built yet (A3, B1, B2, B3, E) are not in the table: a
-# component without a weight is an error, and a weight without a component counts as not_measured.
+# [PROVISIONAL] The weights are the research report's guess (A 45 = A1 20 + A2 15 + A3 10, B3 5, C1 5, C2 10 for the checks built
+# so far; A1 is split 5 for existence and 15 for support). They are DATA:
+# one table, replaceable as a whole by a JSON file (``load_weights``). Ids not built yet (B1, B2, E) are not in the table:
+# a component without a weight is an error, and a weight without a component counts as not_measured.
 DEFAULT_WEIGHTS: dict[str, float] = {
     "A1a": 5.0,    # citations exist and their line range is in the file and not blank
     "A1b": 15.0,   # the statement's own identifiers, numbers and quotes are in the cited lines
     "A2": 15.0,    # identifiers named in the documents exist in the source
+    "A3": 10.0,    # identifier-shaped labels of the diagrams' nodes exist in the source (edges are not checked)
+    "B3": 5.0,     # the diagram types the source's shape calls for are present
     "C1": 5.0,     # relative links and anchors resolve
     "C2": 10.0,    # statements that carry a citation that passed A1a
 }

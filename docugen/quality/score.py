@@ -1,4 +1,4 @@
-"""Run every check of DQ-0.1.0 on a set of delivered documents and the source they describe.
+"""Run every check of DQ-0.2.0 on a set of delivered documents and the source they describe.
 
 Reads two directories; writes nothing; runs nothing it reads. Deterministic: the same two trees give the same
 ``Result`` (files are walked in sorted order, sets are only used for membership). The one reader of a clock is
@@ -14,13 +14,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from ..verify.common import Finding
-from . import citations, identifiers, links
+from . import citations, diagrams, identifiers, links, surface
 from .fs import (Budget, BudgetExceeded, DocSet, Listing, NoSourceText, OverLimit, ScoreInputError, list_tree,
                  load_docs)
 from .mdparse import ParsedDoc, parse_markdown
-from .model import Component, Result, aggregate
+from .model import DEFAULT_WEIGHTS, Component, Result, aggregate
 
 DEFAULT_MOUNT = "docs"
+ALL_COMPONENTS = tuple(DEFAULT_WEIGHTS)
 MAX_FINDINGS = 500          # findings listed in an output; the per-rule counts are always complete
 
 
@@ -94,10 +95,10 @@ def score(docs_dir: str, source_dir: str, *, weights: Mapping[str, float] | None
             components.append(Component.not_measured(cid, reason))
 
     if docset.over_limit:
-        not_measured(("A1a", "A1b", "C2", "A2", "C1"), "doc_over_limit")
+        not_measured(ALL_COMPONENTS, "doc_over_limit")
         return _finish(components, findings, stats, scores, weights, weights_custom)
     if source is None:
-        not_measured(("A1a", "A1b", "C2", "A2", "C1"), "budget_exceeded")
+        not_measured(ALL_COMPONENTS, "budget_exceeded")
         return _finish(components, findings, stats, scores, weights, weights_custom)
 
     parsed: list[ParsedDoc] = []
@@ -106,7 +107,7 @@ def score(docs_dir: str, source_dir: str, *, weights: Mapping[str, float] | None
             budget.check()
             parsed.append(parse_markdown(d.path, d.text))
     except BudgetExceeded:
-        not_measured(("A1a", "A1b", "C2", "A2", "C1"), "budget_exceeded")
+        not_measured(ALL_COMPONENTS, "budget_exceeded")
         return _finish(components, findings, stats, scores, weights, weights_custom)
 
     files = citations.SourceFiles(source)
@@ -140,16 +141,52 @@ def score(docs_dir: str, source_dir: str, *, weights: Mapping[str, float] | None
     else:
         not_measured(("A1b", "C2"), "budget_exceeded")
 
+    # the diagrams (A3, B3): found first, because A3 asks the same source scan as A2 about their labels
+    dset: diagrams.DiagramSet | None = None
+    lt = diagrams.LabelTokens()
     try:
-        ir = identifiers.check(parsed, docset.listing, source, mount, budget, inside)
+        dset = diagrams.find_diagrams(docset, budget)
+        lt = diagrams.collect_tokens(dset, budget)
+        stats["diagrams"] = dset.total
+    except BudgetExceeded:
+        dset = None
+        not_measured(("A3", "B3"), "budget_exceeded")
+
+    index: identifiers.SourceIndex | None = None
+    a2_failure = ""
+    try:
+        ir = identifiers.check(parsed, docset.listing, source, mount, budget, inside, lt.extra())
         components.append(ir.component)
         findings.extend(ir.findings)
+        index = ir.index
     except BudgetExceeded:
-        not_measured(("A2",), "budget_exceeded")
+        a2_failure = "budget_exceeded"
     except OverLimit:
-        not_measured(("A2",), "over_limit")
+        a2_failure = "over_limit"
     except NoSourceText:
-        not_measured(("A2",), "no_source_text")
+        a2_failure = "no_source_text"
+    if a2_failure:
+        not_measured(("A2",), a2_failure)
+
+    if dset is not None:
+        if not diagrams.has_any(dset):
+            components.append(Component.not_applicable("A3", {"diagrams": 0}))
+        elif dset.unreadable:
+            components.append(Component.not_measured("A3", "diagram_unreadable",
+                                                     {"diagrams": dset.total, "unreadable": dset.unreadable}))
+        elif index is None:
+            not_measured(("A3",), a2_failure or "budget_exceeded")
+        else:
+            a3, a3_findings = diagrams.grounding(dset, lt, index)
+            components.append(a3)
+            findings.extend(a3_findings)
+        try:
+            surf = surface.scan(source, budget, inside or None)
+            components.append(diagrams.coverage(surf, dset))
+        except BudgetExceeded:
+            not_measured(("B3",), "budget_exceeded")
+        except OverLimit:
+            not_measured(("B3",), "over_limit")
 
     try:
         lr = links.check(parsed, docset.listing, source, mount, budget)
@@ -170,5 +207,5 @@ def _finish(components: list[Component], findings: list[Finding], stats: dict[st
 
 
 def _all_not_measured(weights: Mapping[str, float] | None, weights_custom: bool, reason: str) -> Report:
-    comps = [Component.not_measured(cid, reason) for cid in ("A1a", "A1b", "C2", "A2", "C1")]
+    comps = [Component.not_measured(cid, reason) for cid in ALL_COMPONENTS]
     return _finish(comps, [], {"docs": 0, "source_files": 0}, [], weights, weights_custom)

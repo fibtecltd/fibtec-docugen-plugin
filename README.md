@@ -213,15 +213,18 @@ The steps are plain functions (`pre_step`, `post_step`), so the same code can ru
   the scratch files live in the work directory. The separation is then only as strong as the agent's own permission
   rules and the deliver step, which re-hashes its own copy of the source.
 
-## Quality scorer (offline, DQ-0.1.0)
+## Quality scorer (offline, DQ-0.2.0)
 
 `docugen/quality/` scores how well a set of delivered Markdown documents is grounded in the source it describes. It is
 **grounding and coverage checks, not a measure of accuracy**: it reads tokens (names, numbers, quoted strings), not meaning.
 It uses no model, runs and imports nothing it reads, reads no clock to compute a value and draws no random number, so the
 same two trees always give the same answer. Standard library only (Python 3.11+), so it can run unchanged in the box
-image, a Lambda or CI. Version `DQ-0.1.0` names the checks, the weights and the caps together, and all of them are
-**provisional**: the weights are the design report's guess and are one table in `model.py` (replaceable by `--weights`).
-Nothing calls it from delivery and nothing shows its number to a customer. `DQ-0.1.0` is the **development version**: until a result is stored or a rating starts, a fix changes it in place (the placeholder fix of 2026-12-03 did); from the first stored result or the first rating it is frozen, and any change after that is a new version.
+image, a Lambda or CI. Version `DQ-0.2.0` names the checks, the weights and the caps together, and all of them are
+**provisional**: the weights are the design report's guess and are one table in `model.py` (replaceable by `--weights`,
+which must name exactly the ids of the table). Nothing calls it from delivery and nothing shows its number to a customer.
+`DQ-0.2.0` is the **development version**: it adds the diagram checks `A3` and `B3` (slice 2a) to the five checks of
+`DQ-0.1.0`. Until a result is stored or a rating starts, a fix changes it in place (the placeholder fix of 2026-12-03 did);
+from the first stored result or the first rating it is frozen, and any change after that is a new version.
 
 ```bash
 python3 -I -m docugen.quality score --docs DIR --source DIR [--json] [--weights FILE] [--docs-mount PATH]
@@ -237,6 +240,8 @@ counts, document paths and line numbers, never the text of a statement or of a s
 | `A1a` | a citation `path:N` or `path:N-M` names a regular file of the source (never through a symbolic link, never outside the root), `1 <= N <= M <= lines`, the range is not blank; also reported: whether each document's `## Sources` list equals the files it cites | precision (Wilson lower bound, 90% one-sided) | 5 |
 | `A1b` | the identifiers, numbers, paths and quoted strings of a statement that carries a citation are in the cited lines +-5 (1), elsewhere in the cited file (0.5) or nowhere (0); statements with no such token are untestable and counted | precision on "scored 1"; the mean is in the detail | 15 |
 | `A2` | the identifiers, paths and `--flags` the documents name exist in the source's text files; external names (standard library, frameworks, formats) are excluded and counted | precision | 15 |
+| `A3` | the identifier-shaped words of the labels that the nodes of the diagrams show (CamelCase, snake_case, ENV_VARS, dotted names, paths, `--flags`) are looked up in the same source index as `A2`, with the same exclusions; prose labels (`Sign in`, `created`) are excluded and counted; **edges are not checked** | precision | 10 |
+| `B3` | of the diagram types the shape of the source calls for (see "Diagrams" below), the share the documents have | coverage (exact ratio) | 5 |
 | `C1` | relative links and anchors resolve (GitHub's slug rule); web addresses are not fetched, they are excluded and counted | precision | 5 |
 | `C2` | the share of statements (table rows, list items, sentences) whose citations all passed `A1a` | coverage (exact ratio) | 10 |
 
@@ -244,20 +249,91 @@ A component is `measured`, `not_applicable` or `not_measured`; the last two have
 enter the mean. A precision-type check with fewer than 10 cases is `not_measured`. Evidence is the measured share of the
 applicable weight; below 0.7 there is **no score**. Caps are minimums: `A1b` below 0.5 caps the score at 0.5, `A2` below 0.7
 at 0.6. Limits: 40 s per run (a component that cannot finish is `not_measured`), 1 MiB per source file, 64 MiB of source
-text, 2 MiB per document; over a limit the component is `not_measured`, never a partial number. Not built yet: diagrams,
-surface recall, module coverage, structure.
+text, 2 MiB per document; over a limit the component is `not_measured`, never a partial number. Not built yet: surface
+recall, module coverage, structure.
+
+### Diagrams (`A3`, `B3`)
+
+`docugen/quality/diagrams.py` and `surface.py` read the diagrams of the documents and the shape of the source. Nothing is
+rendered or run; the render check stays the box's claim (`docugen.verify.diagram_check`).
+
+**What is a diagram.** A `.mmd`, `.mermaid`, `.puml`, `.plantuml` or `.pu` file of the documents directory, or a fenced
+`mermaid`, `plantuml` or `puml` block of a Markdown document (not inside an HTML comment). The size limits are
+`diagram_check`'s: 200 KiB and 5000 lines. A diagram over a limit, or with a NUL byte, is *unreadable*: the set is then not
+complete and **`A3` and `B3` are `not_measured`** (never a number from the diagrams that could be read). A fenced block that
+is never closed is ignored and counted. A line over 1000 characters is cut before it is parsed.
+
+**Nine types.** Mermaid by its first keyword: `flowchart`/`graph`, `sequenceDiagram`, `classDiagram`,
+`stateDiagram`/`stateDiagram-v2`, `erDiagram`. PlantUML by keyword heuristics, from the lines of the first `@startuml`
+block (comments, notes and titles never count): *deployment* (a line that starts with `node`, `artifact` or `deployment`;
+`cloud` or `database` decide only when nothing else does), *component* (`component`, `interface`, a `[x]` element; `package`
+decides only when nothing else does), *activity* (`start`, `:action;`, `if (...)`, `(*)`) and *use case* (`usecase`, `(x)`
+ovals, `:Actor:`; `actor` alone is not enough, it is also a sequence participant). Deployment wins over component when both are present (a PlantUML deployment diagram is a component
+diagram with nodes). A diagram that fits none of the nine, or two at once, is **unclassified**: counted, never guessed.
+A PlantUML sequence, class or state diagram is one.
+
+**Labels (`A3`).** The label of a node is the text the picture shows: the text of `A[text]`, the alias of
+`participant X as text` or `[text] as X`, otherwise the name itself. A name written apart from its label (`Portal` in
+`[web portal] as Portal`) is a *handle* and is not looked up. Edges, edge labels, notes, titles, class members and entity
+attributes are **not** checked, so a swapped or invented edge, a wrong relation or a wrong attribute stays a documented limit
+(planted class 10 measures it), and so does a label that names something real wrongly (`PortalApi` for `KeyApi` passes if the
+name exists anywhere in the source). A plain word (`Ingest`, `created`) is prose, not an identifier-shaped token: it is
+excluded and counted (`prose_labels`), never a failure, and so a misspelt state name made of plain words is not seen. Like
+`A2`, a trailing-slash name such as `source/` is looked up as a directory of the tree, so the S3 key prefixes of a bucket
+label read as missing.
+
+**Required types (`B3`).** From counts of the source (`surface.py`: regular expressions over text, `json.loads` for manifests
+and `ast.parse` for the classes of a Python file, which parses and never runs; nothing is imported or executed). Read:
+Python, JavaScript/TypeScript and Java for classes and routes, Kotlin for annotations, SQL, Prisma, Terraform, Kubernetes and
+CDK for the rest; Go, Rust, C#, Ruby and PHP give no signal, so a repository in them under-requires:
+
+| Type | Required when |
+|---|---|
+| component | at least 2 top-level packages (Python directories with an `__init__.py` whose parent has none; npm workspaces; Java directories below the common base) |
+| sequence | at least 3 routes (the larger of the routes in code and the operations of an OpenAPI file) or at least 1 command-line command (`add_parser`, click or typer) |
+| ER | at least 1 ORM model (SQLAlchemy, Django, SQLModel, JPA and TypeORM `@Entity`, Prisma) or `CREATE TABLE` |
+| deployment | a Dockerfile, a docker-compose file, a `.tf` file, a Kubernetes manifest or a CDK `Stack` class |
+| class | at least 3 classes that are not exceptions and whose base, `extends` or `implements` is a class of the project with a body of its own (two exclusions, below) |
+| state | at least 1 enum named `*Status`, `*State` or `*Phase` with at least 3 members |
+
+**Two exclusions of the class signal, both limits.** (1) An *exception* class is not counted, because a hierarchy of errors is
+not a design a class diagram is called for. Python: the base chain reaches a builtin exception or warning name (a list written
+out in `surface.py`, not imported), or the chain leaves the project and the class's own name ends in `Error`, `Exception` or
+`Warning`. Java: it extends a name ending in `Exception` or `Error` (or `Throwable`), or a project class that does.
+TypeScript and JavaScript: it extends `Error`, a name ending in `Error`, or a project class that does. The cost is that an
+exception hierarchy that really is a design (a deliberate taxonomy of failures a reader must understand) is not demanded a
+class diagram either, and that an exception with an unusual name over an external base counts as a design class. (2) A
+*marker* base is not counted: a project base counts only if its own body holds a member (Python: a `def`, an assignment or
+an annotated attribute, so `class Base(DeclarativeBase): pass`, a docstring or `...` is a marker; Java and TypeScript: a `;`,
+`(`, `=` or `:` outside comments and strings; `__slots__ = ()` is an assignment and makes a base real). Three ORM models
+over an empty `Base` call for an ER diagram, not a class diagram; and a real base whose body is only `pass` is also read as a
+marker. A Python file that does not parse (a syntax error, Python 2, a tree too deep for the parser) gives no class signal
+and is counted in the `py_unparsed` field; more than 200,000 classes make `B3` `not_measured`.
+
+Activity and use case diagrams are never required, and a use case diagram is "inferred": never graded. The value is the
+exact share of the required types that the documents have (a flowchart does not stand in for a component diagram, a second
+diagram of a type adds nothing); with no signal at all the component is `not_applicable`. Tests, docs, examples, vendored and
+build directories are not read. The detail carries only counts under fixed names (`required_*`, `present_*`, `sig_*`).
+
+On the trial trees (the DocuGen documents of the `fibtec-docugen-steps` checkout against the snapshot `dq-src-82ca053`): 8
+diagrams (2 state, and one each of component, deployment, ER, sequence, activity, use case), 166 nodes of which 127 have a
+prose label; `A3` is 26 of 29 distinct tokens (the 3 that fail are the S3 key prefixes `source/`, `env/` and `out/` of one
+bucket label); the source calls for a component, sequence and deployment diagram (4 top-level Python packages, 24 OpenAPI
+operations, 21 command-line commands, 15 CDK stacks) and the documents have all three, so `B3` is 3 of 3. The source has 23
+classes with a project base: 22 are exceptions (the `DocuGenError` family and the ingest and deliver errors), which are not
+counted, leaving 1 (a TypeScript interface that extends a real one), so no class diagram is called for. The score is 0.8732.
 
 ```bash
 python3 -m pytest tests/quality
 ```
 
-### Planted-error benchmark (offline, DQP-0.1.0)
+### Planted-error benchmark (offline, DQP-0.2.0)
 
 `docugen/quality/planted.py` and `bench.py` measure how often the scorer **misses a known error**: they put one error into
 a temporary copy of the documents (or of the source), score the copy, and compare with the score of the unchanged trees.
 They are the benchmark's tool, not the scorer: they use a **seeded** `random.Random` (the same seed and trees give the same
 plants), make temporary copies (removed when the plant has been scored, also on error), and never edit an input. The
-scorer itself is unchanged and still draws no random number; a test pins that only these two files may import `random`
+scorer itself is not touched by them and still draws no random number; a test pins that only these two files may import `random`
 and `tempfile`, and only as `random.Random(seed)`.
 
 ```bash
@@ -274,7 +350,8 @@ python3 -I -m docugen.quality.bench planted --docs DIR --source DIR [--per-class
 | 6 | `broken-link` | the target (or the anchor) of a relative link that resolved no longer does | `C1` |
 | 7 | `removed-definition` | in a copy of the **source**, the defining line of a documented identifier (or an OpenAPI path key) is deleted | `A2` |
 | 8 | `negated-sentence` | a negation is inserted in a supported, cited statement | none (limit: the scorer reads tokens) |
-| 9, 10 | `diagram-renamed-node`, `diagram-swapped-edge` | a `.mmd` or `.puml` source is mutated | none (limit: no component reads diagrams yet) |
+| 9 | `diagram-renamed-node` | in a `.mmd` or `.puml` source, a node is renamed everywhere it is written (its edges and its declaration) to a name found nowhere else | `A3` |
+| 10 | `diagram-swapped-edge` | in a `.mmd` or `.puml` source, the two ends of an edge are swapped | none (limit: no component reads edges) |
 
 A plant is **missed** unless an expected component is measured both before and after and is strictly lower after. A fall of
 the overall score, and a component that turns `not_measured`, are counted apart and never count as a detection. A class
@@ -294,16 +371,16 @@ and `sites` the ones that passed every rule; under it, one `excluded:` line per 
 candidates each rule dropped, so that `cand = sites + excluded` (a test holds this, and recounts the candidates apart from
 the generators). The unit of a candidate is: a distinct identifier or integer of a statement (classes 1, 2), a citation
 (3 to 5; also each distinct named path for 3), a link target and, for a plain relative link with a fragment, its anchor (6),
-a documented identifier or an OpenAPI path key (7), a statement (8), a node (9) or a line that is an edge or looks like one (10).
+a documented identifier or an OpenAPI path key (7), a statement (8), a name an edge ends in or a declaration gives (9) or a line that is an edge or looks like one (10).
 
 **What this does not test.** The plants go only into statements the scorer already judges fully supported and written on
 one line, so the table measures detection on those and says nothing about a statement that is already wrong, uncited, or has
 nothing for the scorer to read. On the trial trees (the DocuGen documents of the `fibtec-docugen-steps` checkout against the
 source snapshot `dq-src-82ca053`) there are 417 statements: 246 cited, 188 testable, 176 fully supported; 171 are uncited, 58
-cited but untestable and 12 scored below 1. Candidates and sites per class there (the same on seeds 1 and 2): 1: 487 and 177; 2: 142 and 46; 3: 548 and 469; 4: 348 and 105;
-5: 371 and 371; 6: 19 and 19; 7: 266 and 72; 8: 417 and 87; 9: 108 and 101; 10: 153 and 139. The largest exclusions are
+cited but untestable and 12 scored below 1. Candidates and sites per class there (the same on seeds 1 and 2): 1: 487 and 177; 2: 142 and 46; 3: 548 and 469; 4: 348 and 106;
+5: 371 and 371; 6: 19 and 19; 7: 266 and 72; 8: 417 and 87; 9: 108 and 28; 10: 153 and 139. The largest exclusions are
 class 1 `uncited` 227 and `external_name` 48; class 2 `uncited` 71; class 3 `not_in_source` 78 (a named path that is not a
-file of the source); class 4 `token_in_second_citation` 101, `untestable` 81 and `only_token_is_cited_path` 9 (a shifted
+file of the source); class 4 `token_in_second_citation` 101, `untestable` 81 and `only_token_is_cited_path` 10 (a shifted
 range is not an error when another citation still holds the name, and a statement whose only token is the cited file's own
 path cannot be seen to lose it); class 7 `no_definition_found` 166 (a documented name with no recognised definition line:
 Python, JS/TS and Go shapes only) and `not_unique_definition` 28. Beyond the exclusions:
@@ -313,8 +390,17 @@ Python, JS/TS and Go shapes only) and `not_unique_definition` 28. Beyond the exc
   the plants read, on 21 to 97 other lines: callers, the TypeScript client, the contract, the source's own `docs/`) or a
   route key, so none can move `A2`; the output splits them as variants. Deleting the line also shifts later citations, so
   `A1a`, `A1b` and `C2` may fall, which is recorded under "components that fell" and never counted.
-- **Classes 8, 9 and 10** are limits of the scorer: no component can move (a token scorer does not read negation, and no
-  component reads diagrams yet). They are planted and sized (87, 101 and 139 sites), not rated.
+- **Classes 8 and 10** are limits of the scorer: no component can move (a token scorer does not read negation, and no
+  component reads the edges of a diagram). They are planted and sized (87 and 139 sites), not rated.
+- **Class 9** is read by `A3`. A name that is only a *handle* (the node shows another text, as `Portal` in
+  `[web portal] as Portal`) is not a site, because renaming it changes nothing the picture says (`handle_only`: 73 of the 108
+  candidates on the trial trees), and neither is an identifier-shaped, non-external name that the source does not hold
+  (`not_in_source`: it already fails, so there is nothing to make worse; a plain-text test, not the scorer's lookup). The 28
+  sites are the nodes of the two state diagrams and `Client` of the sequence diagram. The variants say what `A3` can see of
+  the new name: `node_read` (identifier-shaped: 18 sites, 18 detected), `node_plain` (a plain word such as `created`, which
+  `A3` does not read: 10 sites, 0 detected) and `unclassified` (the diagram is none of the nine types, so `A3` reads none of
+  it). So class 9 detects every plant `A3` can see and misses every plant it cannot, and with 28 sites it cannot meet the
+  floor of 30 on these trees. The plants go only into diagram *files*; a fenced block in Markdown is not mutated.
 - Paths with an ALL-CAPS segment after a `/` (`service/README.md`, `infra/README.md`) are placeholders to `A2` and are not
   checked, so an invented path of that shape is not seen (2 of the 469 class 3 sites).
 - Edge and node syntax is the Mermaid and PlantUML of this repository's own diagrams: an arrow with a label inside it, a
@@ -323,8 +409,10 @@ Python, JS/TS and Go shapes only) and `not_unique_definition` 28. Beyond the exc
 
 **Versions.** The site rules (what a candidate is, each reason that excludes one, the windows, shifts and name forms) are
 part of `PLANTED_VERSION`. Any change to one of them is a new version, and the version in force when the first rating starts
-is the one that counts. `DQP-0.1.0` is frozen: `tests/quality/test_planted.py` pins its candidates and sites on the slice 1
-fixture, so a change to a rule fails a test and has to be a version bump.
+is the one that counts. `DQP-0.2.0` is the version in force: it expects `A3` of class 9 (which `DQP-0.1.0` listed as a limit),
+excludes handles and failing names from class 9, and reads the diagram file extensions of the scorer (`.pu` as well).
+`tests/quality/test_planted.py` pins the candidates and sites on the slice 1 fixture, so a change to a rule fails a test and
+has to be a version bump.
 
 ```bash
 python3 -m pytest tests/quality/test_planted.py tests/quality/test_bench.py

@@ -16,8 +16,9 @@ A plant is MISSED when none of its class's expected components is measured in bo
 strictly lower value after the plant. Whether the overall score fell, and which components turned not_measured, are
 recorded apart and never count as a detection.
 
-Classes 8 (negation) and 9 and 10 (diagrams) have NO expected component: they are limits of the scorer, planted so that
-their size is known. Nothing here prints a word of a document or of the source: results are counts and ids.
+Classes 8 (negation) and 10 (a swapped edge) have NO expected component: they are limits of the scorer, planted so that
+their size is known. Class 9 (a renamed diagram node) is read by A3, which looks up the identifier-shaped labels of a
+diagram's nodes. Nothing here prints a word of a document or of the source: results are counts and ids.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ from dataclasses import dataclass, field
 from urllib.parse import unquote
 
 from ..verify.md_policy import _CODE_SPAN, _INLINE_LINK, _SCHEME
-from . import citations, links
+from . import citations, diagrams, links
 from . import tokens as tk
 from .external_names import is_external
 from .fs import (MAX_DOC_BYTES, MAX_FILE_BYTES, Budget, BudgetExceeded, Listing, ScoreInputError, is_binary_name,
@@ -46,12 +47,12 @@ from .score import _mount_for, score as run_scorer
 from .tokens import (CITATION_RE, Citation, IdentToken, count_words, find_citations, fragments, identifier_tokens,
                      named_by_citation, support_tokens)
 
-PLANTED_VERSION = "DQP-0.1.0"        # names the classes, the site rules and the mutations together
+PLANTED_VERSION = "DQP-0.2.0"        # names the classes, the site rules and the mutations together
 
 MIN_SHIFT = 40                       # a range shifted "inside" the file moves by at least this many lines
-DIAGRAM_EXTENSIONS = frozenset({"mmd", "mermaid", "puml", "plantuml"})
+DIAGRAM_EXTENSIONS = diagrams.DIAGRAM_EXTENSIONS    # one list: the scorer and the planter read the same diagram files
 LIMIT_TOKEN_SCORER = "token_scorer"  # a fixed word: the scorer reads tokens, not meaning
-LIMIT_NO_COMPONENT = "no_component"  # a fixed word: no component reads diagrams yet
+LIMIT_NO_COMPONENT = "no_component"  # a fixed word: no component reads the edges of a diagram
 
 
 class PlantError(Exception):
@@ -76,7 +77,7 @@ CLASSES: tuple[PlantClass, ...] = (
     PlantClass(6, "broken-link", ("C1",)),
     PlantClass(7, "removed-definition", ("A2",)),
     PlantClass(8, "negated-sentence", (), LIMIT_TOKEN_SCORER),
-    PlantClass(9, "diagram-renamed-node", (), LIMIT_NO_COMPONENT),
+    PlantClass(9, "diagram-renamed-node", ("A3",)),
     PlantClass(10, "diagram-swapped-edge", (), LIMIT_NO_COMPONENT),
 )
 CLASS_BY_KEY = {c.key: c for c in CLASSES}
@@ -285,6 +286,7 @@ class Corpus:
             self.parsed[d.path] = parse_markdown(d.path, d.text)
         self.files = citations.SourceFiles(self.source)
         self._source_texts: list[tuple[str, str]] | None = None
+        self._source_blob: str | None = None
         self._blob: str | None = None
         self._segments: set[str] | None = None
         self.stmts: list[Stmt] = self._statements()
@@ -314,6 +316,12 @@ class Corpus:
             parts.extend(self.diagram_texts().values())
             self._blob = "\n".join(parts).lower()
         return self._blob
+
+    def in_source(self, name: str) -> bool:
+        """Is ``name`` a whole word (case as written) of some text file of the source? Plain text, not the scorer's lookup."""
+        if self._source_blob is None:
+            self._source_blob = "\n".join(t for _, t in self.source_texts())
+        return _word_re(name).search(self._source_blob) is not None
 
     def novel(self, name: str) -> bool:
         return bool(name) and name.lower() not in self.blob()
@@ -404,6 +412,7 @@ REASONS: tuple[str, ...] = (
     "no_definition_found", "not_unique_definition", "route_not_documented",
     # about a sentence and a diagram
     "no_auxiliary", "tokens_changed", "no_edge", "self_edge", "edge_not_parsed",
+    "handle_only",               # the name is only a handle: the node shows another text, so renaming it changes no label
 )
 _REASON_SET = frozenset(REASONS)
 
@@ -1029,9 +1038,20 @@ def _sites_swapped_edge(c: Corpus, seed: int) -> Found:
 
 
 def _sites_renamed_node(c: Corpus, seed: int) -> Found:
+    """A name an edge ends in, renamed everywhere it is written in its diagram (edges and declarations).
+
+    A name that is only a HANDLE (the node shows another text: ``[web portal] as Portal``) is excluded, because renaming
+    it changes nothing the picture says. A name that A3 could read (identifier-shaped, not external) and that the source
+    does not hold is excluded too: it is already a failing label, nothing to make worse. Variants say what A3 can see
+    of the plant: ``node_read`` (the new name is identifier-shaped), ``node_plain`` (it is a plain word, which A3 does
+    not read: a limit) and ``unclassified`` (the diagram is not one of the nine types, so A3 reads none of it).
+    """
     found = Found()
     for path, text in c.diagram_texts().items():
         lines = [ln.rstrip("\r") for ln in _split_lines(text)]
+        syntax = diagrams.FILE_SYNTAX.get(path.rpartition(".")[2].lower())
+        diagram = diagrams.build(path, 0, syntax, text) if syntax else None
+        handles = {n.handle for n in diagram.nodes if n.aliased} if diagram else set()
         ends: set[str] = set()
         declared: set[str] = set()
         for ln in lines:
@@ -1045,6 +1065,13 @@ def _sites_renamed_node(c: Corpus, seed: int) -> Found:
                     declared.add(dm.group("name"))
         found.add("no_edge", len(declared - ends))      # declared, but no edge ends in it: nothing to rename coherently
         for name in sorted(ends):
+            if name in handles:
+                found.add("handle_only")
+                continue
+            if (diagram is not None and diagram.kind is not None and not c.in_source(name)
+                    and any(not is_external(t.value) for t in diagrams.label_tokens(name))):
+                found.add("not_in_source")
+                continue
             rng = _rng(seed, "diagram-renamed-node", f"{path}:{name}")
             new = next((cand for cand in (mangle_ident(name, rng) for _ in range(12))
                         if c.novel(cand) and cand not in text), None)
@@ -1064,7 +1091,14 @@ def _sites_renamed_node(c: Corpus, seed: int) -> Found:
                     if dm and dm.group("name") == name:
                         edits.append(Edit("docs", path, n, dm.start("name"), dm.end("name"), name, new))
                         break
-            found.add(Plant("diagram-renamed-node", "node", tuple(edits), f"{path}:{name}") if edits else "no_edge")
+            if not edits:
+                found.add("no_edge")
+                continue
+            if diagram is None or diagram.kind is None:
+                variant = "unclassified"
+            else:
+                variant = "node_read" if any(not is_external(t.value) for t in diagrams.label_tokens(new)) else "node_plain"
+            found.add(Plant("diagram-renamed-node", variant, tuple(edits), f"{path}:{name}"))
     return found
 
 
