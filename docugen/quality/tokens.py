@@ -105,15 +105,15 @@ def _citation_end(text: str, pos: int) -> int:
 
 # ── words ────────────────────────────────────────────────────────────────────────────────────────────────────
 _WORD = re.compile(r"[A-Za-z][A-Za-z0-9_'’-]*")
-_SLASHY = re.compile(r"\S*/\S*")
+_NONSPACE_RUN = re.compile(r"\S+")     # one pass over the runs: \S*/\S* is quadratic on a long run without a slash
 _ALPHA = re.compile(r"[A-Za-z]")
-_LINK_TARGET = re.compile(r"\]\([^)\s]*(?:\s+(?:\"[^\"]*\"|'[^']*'))?\)")
+_LINK_TARGET = re.compile(r"\]\([^)\s]{0,1000}(?:\s+(?:\"[^\"]{0,300}\"|'[^']{0,300}'))?\)")
 _URL = re.compile(r"<?https?://[^\s)>\]]+>?")
 
 
 def count_words(text: str) -> int:
     """Words in a statement, not counting citations, paths or URLs (the spot check's own definition)."""
-    t = _SLASHY.sub(" ", strip_citations(text))
+    t = _NONSPACE_RUN.sub(lambda m: " " if "/" in m.group(0) else m.group(0), strip_citations(text))
     return len(_WORD.findall(t))
 
 
@@ -149,8 +149,8 @@ _NUMBER = re.compile(r"(?<![\w.])\d+(?:,\d{3})*(?:\.\d+)*(?!\w)")
 _QUOTED = re.compile(rf"\"([^\"\n]{{2,{MAX_TOKEN_LEN}}})\"|“([^”\n]{{2,{MAX_TOKEN_LEN}}})”")
 _BARE = re.compile(r"[A-Za-z_]\w{2,}")
 _DOTTED = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+")
-_CALL = re.compile(r"([A-Za-z_][\w.]*)\(.*\)")
-_PLACEHOLDER = re.compile(r"\{[^}]*\}")
+_CALL = re.compile(r"([A-Za-z_][\w.]{0,200})\(.{0,500}\)")
+_PLACEHOLDER = re.compile(r"\{[^}]{0,200}\}")
 
 
 def classify_path(token: str, *, in_code: bool) -> tuple[str, str] | None:
@@ -179,7 +179,7 @@ def classify_path(token: str, *, in_code: bool) -> tuple[str, str] | None:
     return None
 
 
-_PLACEHOLDER = re.compile(r"\{[^}]*\}|/?\.\.\./?|…")
+_PLACEHOLDER = re.compile(r"\{[^}]{0,200}\}|/?\.\.\./?|…")
 # an ALL-CAPS segment between separators in a token that also has lower-case letters is a placeholder the author wrote:
 # ``docugen-ENV-box``, ``dgk_KEY_ID_SECRET``, ``/workspace/REPO``, ``ingest-would-refuse:RULE``
 _CAPS_SEGMENT = re.compile(r"(?<=[-_/:=?.&])[A-Z][A-Z0-9]*(?=[-_/:=?.&]|$)")

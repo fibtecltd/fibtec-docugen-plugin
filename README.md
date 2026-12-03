@@ -244,7 +244,7 @@ A component is `measured`, `not_applicable` or `not_measured`; the last two have
 enter the mean. A precision-type check with fewer than 10 cases is `not_measured`. Evidence is the measured share of the
 applicable weight; below 0.7 there is **no score**. Caps are minimums: `A1b` below 0.5 caps the score at 0.5, `A2` below 0.7
 at 0.6. Limits: 40 s per run (a component that cannot finish is `not_measured`), 1 MiB per source file, 64 MiB of source
-text, 2 MiB per document; over a limit the component is `not_measured`, never a partial number. Not built yet: diagrams,
+text, 2 MiB per document; over a limit the component is `not_measured`, never a partial number. Hostile text is bounded by the patterns themselves, not by the time budget (a regular expression cannot be interrupted): the scorer's own patterns are linear or bounded (a link whose text or target is longer than 300 characters is not read, a brace placeholder longer than 200 characters is not a placeholder), and `tests/quality/test_robustness.py` scores 20 kinds of pathological document in under 3 seconds each; a 2 MiB document of nothing but `[a](` still takes about 15 seconds. Not built yet: diagrams,
 surface recall, module coverage, structure.
 
 ```bash
