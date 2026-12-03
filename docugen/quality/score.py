@@ -1,4 +1,4 @@
-"""Run every check of DQ-0.2.0 on a set of delivered documents and the source they describe.
+"""Run every check of DQ-0.3.0 on a set of delivered documents and the source they describe.
 
 Reads two directories; writes nothing; runs nothing it reads. Deterministic: the same two trees give the same
 ``Result`` (files are walked in sorted order, sets are only used for membership). The one reader of a clock is
@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from ..verify.common import Finding
-from . import citations, diagrams, identifiers, links, surface
+from . import citations, diagrams, identifiers, links, recall, surface
 from .fs import (Budget, BudgetExceeded, DocSet, Listing, NoSourceText, OverLimit, ScoreInputError, list_tree,
                  load_docs)
 from .mdparse import ParsedDoc, parse_markdown
@@ -180,13 +180,41 @@ def score(docs_dir: str, source_dir: str, *, weights: Mapping[str, float] | None
             a3, a3_findings = diagrams.grounding(dset, lt, index)
             components.append(a3)
             findings.extend(a3_findings)
+
+    # the surface of the source: B3 reads its counts, B1, A4 and B2 its items and the lines of code per top-level directory
+    scanned: surface.Scan | None = None
+    scan_failure = ""
+    try:
+        scanned = surface.scan_all(source, budget, inside or None)
+    except BudgetExceeded:
+        scan_failure = "budget_exceeded"
+    except OverLimit:
+        scan_failure = "over_limit"
+    if dset is not None:
+        if scanned is not None:
+            components.append(diagrams.coverage(scanned.surface, dset))
+        else:
+            not_measured(("B3",), scan_failure)
+    if scanned is None:
+        not_measured(("B1", "A4", "B2"), scan_failure)
+    else:
         try:
-            surf = surface.scan(source, budget, inside or None)
-            components.append(diagrams.coverage(surf, dset))
+            if stmts_ok:
+                components.append(recall.recall(scanned.items, stmts, files, budget))
+            else:
+                not_measured(("B1",), "budget_exceeded")
         except BudgetExceeded:
-            not_measured(("B3",), "budget_exceeded")
-        except OverLimit:
-            not_measured(("B3",), "over_limit")
+            not_measured(("B1",), "budget_exceeded")
+        try:
+            a4, a4_findings = recall.precision(scanned.items, parsed, docset, budget)
+            components.append(a4)
+            findings.extend(a4_findings)
+        except BudgetExceeded:
+            not_measured(("A4",), "budget_exceeded")
+        try:
+            components.append(recall.module_coverage(scanned, docset, budget))
+        except BudgetExceeded:
+            not_measured(("B2",), "budget_exceeded")
 
     try:
         lr = links.check(parsed, docset.listing, source, mount, budget)

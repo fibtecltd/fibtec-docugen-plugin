@@ -41,13 +41,20 @@ def base(tmp_path: Path) -> Report:
 def test_fixture_documents_score_cleanly(base: Report) -> None:
     assert vec(base) == {
         "A1a": ("measured", 19, 19), "A1b": ("measured", 17, 17), "A2": ("measured", 29, 29),
-        "A3": ("not_applicable", 0, 0), "B3": ("measured", 0, 3), "C1": ("measured", 10, 10), "C2": ("measured", 18, 26),
+        "A3": ("not_applicable", 0, 0), "A4": ("not_measured", 2, 2), "B1": ("measured", 2, 2), "B2": ("measured", 66, 66),
+        "B3": ("measured", 0, 3), "C1": ("measured", 10, 10), "C2": ("measured", 18, 26),
     }
     assert base.findings == [] and base.result.version == VERSION
-    assert base.result.evidence == 1.0 and base.result.caps_applied == ()
+    # A4 has two documented routes, both in the source, and two cases are too few for a precision (n < 10): not measured;
+    # A3 has no diagram to read (not applicable, 10 of the 100 weight): evidence is the 80 measured of the 90 applicable
+    assert base.result.evidence == pytest.approx(80 / 90) and base.result.caps_applied == ()
     # the fixture documents hold no diagram: A3 has nothing to read, and B3 is 0 of the 3 types the fixture repository calls for
     # (its three models inherit from an empty ``Base``, a marker, so no class diagram is called for)
-    assert 0.75 < base.result.score < 0.85
+    assert 0.75 < base.result.score < 0.9
+    # B1: the 2 routes (named with their method, cited to the file that defines them); the six classes of the fixture are each
+    # imported by fewer than three other files, so none is an item
+    b1 = base.result.component("B1").detail
+    assert (b1["items_route"], b1["covered_route"], b1["items_class"], b1["covered_class"]) == (2, 2, 0, 0)
     assert base.result.component("C2").value == pytest.approx(18 / 26)
     b3 = base.result.component("B3").detail
     assert [t for t in ("component", "sequence", "er", "deployment", "class", "state") if b3[f"required_{t}"]] == [
@@ -116,9 +123,13 @@ def test_known_miss_a_negated_sentence_is_not_seen(tmp_path: Path, base: Report)
     assert vec(rep) == vec(base) and rep.findings == []
 
 
-def test_known_miss_a_swapped_http_verb_is_not_seen(tmp_path: Path, base: Report) -> None:
+def test_a_swapped_http_verb_is_seen_by_the_surface_precision_but_does_not_move_a_measured_component(tmp_path: Path, base: Report) -> None:
+    """A4 reads ``METHOD /path``: `GET /sessions` is not a route of this source. With 2 documented routes it is not measured
+    (n < 10), so no component falls; the finding says what is wrong. Before DQ-0.3.0 this was a plain miss."""
     rep = planted(tmp_path, "architecture.md", "The route `POST /sessions` answers", "The route `GET /sessions` answers")
-    assert vec(rep) == vec(base)
+    assert rules(rep) == ["route-not-in-source"]
+    assert vec(rep)["A4"] == ("not_measured", 2, 3)           # `GET /sessions` is a third distinct claim and it is not found
+    assert {k: v for k, v in vec(rep).items() if k != "A4"} == {k: v for k, v in vec(base).items() if k != "A4"}
 
 
 def test_known_miss_a_wrong_claim_made_of_names_that_are_in_the_cited_lines_is_not_seen(tmp_path: Path, base: Report) -> None:
@@ -212,12 +223,13 @@ def test_cli_json_and_text(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
     docs, src = copy_fixture(tmp_path)
     assert cli.main(["score", "--docs", str(docs), "--source", str(src), "--json"]) == 0
     d = json.loads(capsys.readouterr().out)
-    assert d["version"] == "DQ-0.2.0" and d["score"] is not None and d["evidence"] == 1.0
+    assert d["version"] == "DQ-0.3.0" and d["score"] is not None and d["evidence"] == pytest.approx(80 / 90, abs=1e-4)
     assert [c["id"] for c in d["components"]] == list(DEFAULT_WEIGHTS) and d["findings"] == []
     assert d["stats"]["docs"] == 3 and d["weights_custom"] is False
     assert cli.main(["score", "--docs", str(docs), "--source", str(src)]) == 0
     text = capsys.readouterr().out
-    assert text.startswith("DQ-0.2.0  score: 0.") and "A3" in text and "B3" in text and "A1b" in text and "findings: none" in text
+    assert text.startswith("DQ-0.3.0  score: 0.") and all(c in text for c in ("A3", "A4", "B1", "B2", "B3", "A1b"))
+    assert "findings: none" in text
 
 
 def test_cli_exit_is_zero_even_when_there_is_no_score(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -249,7 +261,7 @@ def test_cli_usage_errors_are_exit_two() -> None:
 def test_cli_weights_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     docs, src = copy_fixture(tmp_path)
     w = tmp_path / "w.json"
-    w.write_text(json.dumps({"A1a": 0, "A1b": 0, "A2": 0, "A3": 0, "B3": 0, "C1": 0, "C2": 1}))
+    w.write_text(json.dumps({cid: 0 for cid in DEFAULT_WEIGHTS} | {"C2": 1}))
     assert cli.main(["score", "--docs", str(docs), "--source", str(src), "--weights", str(w), "--json"]) == 0
     d = json.loads(capsys.readouterr().out)
     assert d["weights_custom"] is True and d["score"] == pytest.approx(18 / 26, abs=1e-4)
@@ -257,6 +269,9 @@ def test_cli_weights_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) ->
     assert cli.main(["score", "--docs", str(docs), "--source", str(src), "--weights", str(w)]) == 2
     assert "ValueError" in capsys.readouterr().err
     w.write_text(json.dumps({"A1a": 0, "A1b": 0, "A2": 0, "C1": 0, "C2": 1}))        # the five ids of DQ-0.1.0 are refused
+    assert cli.main(["score", "--docs", str(docs), "--source", str(src), "--weights", str(w)]) == 2
+    assert "ValueError" in capsys.readouterr().err
+    w.write_text(json.dumps({"A1a": 0, "A1b": 0, "A2": 0, "A3": 0, "B3": 0, "C1": 0, "C2": 1}))     # so are the seven of DQ-0.2.0
     assert cli.main(["score", "--docs", str(docs), "--source", str(src), "--weights", str(w)]) == 2
     assert "ValueError" in capsys.readouterr().err
     assert cli.main(["score", "--docs", str(docs), "--source", str(src), "--weights", str(tmp_path / "gone.json")]) == 2
@@ -280,7 +295,7 @@ def test_running_the_module_as_a_command(tmp_path: Path) -> None:
     r = subprocess.run([sys.executable, "-P", "-m", "docugen.quality", "score", "--docs", str(docs), "--source", str(src),
                         "--json"], capture_output=True, text=True, env=env, cwd=hostile, check=False)
     assert r.returncode == 0, r.stderr
-    assert json.loads(r.stdout)["version"] == "DQ-0.2.0"
+    assert json.loads(r.stdout)["version"] == "DQ-0.3.0"
     bad = subprocess.run([sys.executable, "-P", "-m", "docugen.quality", "score", "--docs", str(tmp_path / "gone"),
                           "--source", str(src)], capture_output=True, text=True, env=env, check=False)
     assert bad.returncode == 2
@@ -428,7 +443,7 @@ def test_no_third_party_module_is_needed_to_import_the_package() -> None:
             "print(q.VERSION)\n")
     r = subprocess.run([sys.executable, "-P", "-c", code], capture_output=True, text=True,
                        env={"PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(REPO)}, check=False)
-    assert r.returncode == 0 and r.stdout.strip() == "DQ-0.2.0", r.stderr
+    assert r.returncode == 0 and r.stdout.strip() == "DQ-0.3.0", r.stderr
 
 
 def test_aggregate_is_the_only_place_the_score_is_made(base: Report) -> None:

@@ -121,6 +121,7 @@ class ClassRow:
         b = self.upper_bound
         return {
             "number": self.cls.number, "class": self.cls.key, "expected": list(self.cls.expected), "limit": self.cls.limit,
+            "variant_expected": {name: list(comps) for name, comps in self.cls.by_variant},
             "candidates": self.candidates, "sites": self.sites, "excluded": dict(sorted(self.excluded.items())),
             "sites_below_min": self.sites < MIN_PLANTED,
             "planted": self.planted, "rejected": self.rejected, "detected": self.detected, "missed": self.missed,
@@ -286,6 +287,9 @@ def format_text(res: BenchResult) -> str:
         if len(r.variants) > 1:
             notes.append(f"{r.cls.number} {r.cls.key}: variants (sites/planted/detected): "
                          + ", ".join(f"{k} {v['sites']}/{v['planted']}/{v['detected']}" for k, v in sorted(r.variants.items())))
+        if r.cls.by_variant:
+            notes.append(f"{r.cls.number} {r.cls.key}: expected per variant: "
+                         + ", ".join(f"{name} {','.join(comps) or 'none (limit)'}" for name, comps in r.cls.by_variant))
         if r.moved:
             notes.append(f"{r.cls.number} {r.cls.key}: components that fell (plants): "
                          + ", ".join(f"{k} {v}" for k, v in sorted(r.moved.items())))

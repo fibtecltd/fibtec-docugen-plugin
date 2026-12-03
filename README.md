@@ -213,17 +213,17 @@ The steps are plain functions (`pre_step`, `post_step`), so the same code can ru
   the scratch files live in the work directory. The separation is then only as strong as the agent's own permission
   rules and the deliver step, which re-hashes its own copy of the source.
 
-## Quality scorer (offline, DQ-0.2.0)
+## Quality scorer (offline, DQ-0.3.0)
 
 `docugen/quality/` scores how well a set of delivered Markdown documents is grounded in the source it describes. It is
 **grounding and coverage checks, not a measure of accuracy**: it reads tokens (names, numbers, quoted strings), not meaning.
 It uses no model, runs and imports nothing it reads, reads no clock to compute a value and draws no random number, so the
 same two trees always give the same answer. Standard library only (Python 3.11+), so it can run unchanged in the box
-image, a Lambda or CI. Version `DQ-0.2.0` names the checks, the weights and the caps together, and all of them are
+image, a Lambda or CI. Version `DQ-0.3.0` names the checks, the weights and the caps together, and all of them are
 **provisional**: the weights are the design report's guess and are one table in `model.py` (replaceable by `--weights`,
 which must name exactly the ids of the table). Nothing calls it from delivery and nothing shows its number to a customer.
-`DQ-0.2.0` is the **development version**: it adds the diagram checks `A3` and `B3` (slice 2a) to the five checks of
-`DQ-0.1.0`. Until a result is stored or a rating starts, a fix changes it in place (the placeholder fix of 2026-12-03 did);
+`DQ-0.3.0` is the **development version**: it adds the surface checks `B1`, `A4` and `B2` (slice 2b) to the diagram checks `A3`
+and `B3` (slice 2a) and the five checks of `DQ-0.1.0`. Until a result is stored or a rating starts, a fix changes it in place (the placeholder fix of 2026-12-03 did);
 from the first stored result or the first rating it is frozen, and any change after that is a new version.
 
 ```bash
@@ -241,6 +241,9 @@ counts, document paths and line numbers, never the text of a statement or of a s
 | `A1b` | the identifiers, numbers, paths and quoted strings of a statement that carries a citation are in the cited lines +-5 (1), elsewhere in the cited file (0.5) or nowhere (0); statements with no such token are untestable and counted | precision on "scored 1"; the mean is in the detail | 15 |
 | `A2` | the identifiers, paths and `--flags` the documents name exist in the source's text files; external names (standard library, frameworks, formats) are excluded and counted | precision | 15 |
 | `A3` | the identifier-shaped words of the labels that the nodes of the diagrams show (CamelCase, snake_case, ENV_VARS, dotted names, paths, `--flags`) are looked up in the same source index as `A2`, with the same exclusions; prose labels (`Sign in`, `created`) are excluded and counted; **edges are not checked** | precision | 10 |
+| `A4` | the routes (`METHOD /path` in a code span, a table row or a heading) and the command lines (a program of the source and its sub-command, in a code span or a shell block) that the documents state exist among the routes and commands extracted from the source (see "The surface" below); a source with no route and no command is `not_applicable` | precision (Wilson, fewer than 10 claims is `not_measured`) | 10 |
+| `B1` | of all the items of the source's surface (routes, commands, configuration keys, and the Python classes that three other files import), the share that a statement of the documents both **names and cites a file that defines**, the citation holding; a list of names with no citation does not pay | coverage (exact ratio over all items of all kinds) | 20 |
+| `B2` | of the top-level source directories, weighted by their lines of code, the share that the documents name (`dir/` at the start of a path, or `` `dir` `` in a code span) | coverage (exact, weighted by lines of code) | 5 |
 | `B3` | of the diagram types the shape of the source calls for (see "Diagrams" below), the share the documents have | coverage (exact ratio) | 5 |
 | `C1` | relative links and anchors resolve (GitHub's slug rule); web addresses are not fetched, they are excluded and counted | precision | 5 |
 | `C2` | the share of statements (table rows, list items, sentences) whose citations all passed `A1a` | coverage (exact ratio) | 10 |
@@ -248,9 +251,10 @@ counts, document paths and line numbers, never the text of a statement or of a s
 A component is `measured`, `not_applicable` or `not_measured`; the last two have no value, never count as 0 or 1 and never
 enter the mean. A precision-type check with fewer than 10 cases is `not_measured`. Evidence is the measured share of the
 applicable weight; below 0.7 there is **no score**. Caps are minimums: `A1b` below 0.5 caps the score at 0.5, `A2` below 0.7
-at 0.6. Limits: 40 s per run (a component that cannot finish is `not_measured`), 1 MiB per source file, 64 MiB of source
-text, 2 MiB per document; over a limit the component is `not_measured`, never a partial number. Hostile text is bounded by the patterns themselves, not by the time budget (a regular expression cannot be interrupted): the scorer's own patterns are linear or bounded (a link whose text or target is longer than 300 characters is not read, a brace placeholder longer than 200 characters is not a placeholder, and a code span fenced by more than 8 backticks is not read as a span: the validators' own code-span pattern is cubic on a long run of backticks, so the scorer uses `docugen/quality/codespan.py`, which is the same rule with the opening run bounded and is held equal to it on every text whose backtick runs are 8 or shorter), and `tests/quality/test_robustness.py` scores 28 kinds of pathological document in under 3 seconds each; a 2 MiB document of nothing but `[a](` still takes about 15 seconds. Not built yet: surface
-recall, module coverage, structure.
+at 0.6. The weights add up to 100. Limits: 40 s per run (a component that cannot finish is `not_measured`), 1 MiB per source file, 64 MiB of source
+text, 2 MiB per document; over a limit the component is `not_measured`, never a partial number. Hostile text is bounded by the patterns themselves, not by the time budget (a regular expression cannot be interrupted): the scorer's own patterns are linear or bounded (a link whose text or target is longer than 300 characters is not read, a brace placeholder longer than 200 characters is not a placeholder, and a code span fenced by more than 8 backticks is not read as a span: the validators' own code-span pattern is cubic on a long run of backticks, so the scorer uses `docugen/quality/codespan.py`, which is the same rule with the opening run bounded and is held equal to it on every text whose backtick runs are 8 or shorter), and `tests/quality/test_robustness.py` scores 28 kinds of pathological document in under 3 seconds each; a 2 MiB document of nothing but `[a](` still takes about 15 seconds. The surface checks add their own hostile cases to the same
+file (a decorator line of 900 KB, 20,000 routes, 100,000 environment keys, source nested 100,000 deep, 100,000 route claims in a
+document): each is scored in under 3 seconds. Not built yet: structure.
 
 ### Diagrams (`A3`, `B3`)
 
@@ -323,11 +327,94 @@ operations, 21 command-line commands, 15 CDK stacks) and the documents have all 
 classes with a project base: 22 are exceptions (the `DocuGenError` family and the ingest and deliver errors), which are not
 counted, leaving 1 (a TypeScript interface that extends a real one), so no class diagram is called for. The score is 0.8732.
 
+### The surface (`B1`, `A4`, `B2`)
+
+`docugen/quality/surface.py` (extraction) and `recall.py` (the three checks) read what the source offers and what the documents
+say about it. Like everything else here they read text, parse Python with `ast` (which never imports or runs a file), and never
+run anything. The items are kept in memory for the run and are never printed: a result carries only counts.
+
+**Items, and the languages each kind covers.** A language that is not listed gives no item of that kind: it is never guessed, and a
+source with no item at all makes `B1` `not_applicable` (and a source with no route and no command makes `A4` so).
+
+| Kind | Read from | Identity of an item |
+|---|---|---|
+| route | **Python** by `ast`: `@router.get("/x")`-style decorators (`get`, `post`, `put`, `delete`, `patch`, `head`, `options`, `websocket`, and `route`/`api_route` with their `methods=`) on a name that looks like a router or an app, and `add_api_route`/`add_url_rule`/`add_route`; a prefix given to `APIRouter(prefix=)` or `Blueprint(url_prefix=)` in the same file is applied. **OpenAPI/Swagger** (a YAML file whose first key is `openapi:` or `swagger:`, or a JSON file named for them): every path and operation, exactly. **Express/Fastify** (`app.get('/x'`), **Spring** (`@GetMapping` and friends, a class-level `@RequestMapping` as the prefix, `RequestMethod.X`) and **Go** (`net/http`, chi, gin, echo, gorilla) by regular expression | method and path; `{id}`, `:id`, `<id>`, `<int:id>`, `*rest` are one placeholder, a trailing slash and a query are dropped |
+| command | **Python only**: argparse `add_parser` (nested sub-commands, `x = p.add_parser("a").add_subparsers()`, and a local helper whose parameter is passed to `add_parser`), click and typer `@x.command` in a file that imports one | the words of the command (`credit grant`) and the file |
+| config | **Python**: `os.environ["X"]`, `os.environ.get`, `os.getenv`, `environ`/`getenv` imported from `os`, `env.get`/`environ.get`/`environment.get`, and the fields of a pydantic `BaseSettings` class (`env_prefix` and `alias` applied; known by the environment name and by the field name); **JavaScript/TypeScript**: `process.env.X`, `process.env["X"]`, `import.meta.env.X`; **Java/Kotlin**: `System.getenv("X")`; **Go**: `os.Getenv`, `os.LookupEnv`. A key that is not a string literal is not read. 27 system variables every process has (`PATH`, `HOME`, `TZ`, `CI`, `NODE_ENV` ...) are skipped and counted | the name; the files that read it |
+| class | **Python only**: a top-level `class` whose name and module do not start with `_`, **imported by name** (`from m import Name`, by `ast`; `import m`, `from m import *` and an alias's new name do not count) from at least **3 other** source files of the system (`CLASS_MIN_IMPORTERS`; tests, docs, examples and vendored directories are not source files here). Exceptions are classes too. **Java, TypeScript, JavaScript and Go classes are not items**: the kind is then `not_applicable` for them, never guessed | the name and the file |
+
+`B3` keeps its own counts (regular expressions over the text, as in `DQ-0.2.0`); the items are read apart, by `ast` for Python, so
+the two can differ (a decorator whose path is on the next line is an item and not in `B3`'s count: 404 routes against 14 on the
+`pyvar` repository).
+
+Tests, docs, examples, fixtures, vendored and build directories are not read (the list of `B3`). Not read at all: Rust, C#, Ruby,
+PHP, Kotlin classes, NestJS and Django routes, a route that only infrastructure code defines (API Gateway or CDK), a
+command-line program in another language than Python. At most **500 items of a kind** are kept: a kind that goes over is
+**over the limit**, and `B1` is `not_measured` (and `A4` too when the routes or the commands are the kind that went over): never a
+number from the first 500. A Python file that does not parse (Python 2, a syntax error, a tree too deep) gives no item and is
+counted (`py_unparsed`, a field of the scan); that is a silent gap in the item set, so a repository with many such files is
+under-read.
+
+**`B1`: named and cited.** A *statement* is what `C2` counts: a table row, a list item or a sentence. An item is covered when one
+statement names it **and** cites a file that defines it, with a citation that holds (`A1a`'s rule: the file exists, the range is in
+it and is not blank). Citing a file that does not define the item, or a range that does not exist, or no citation, does not pay;
+the detail's `named_uncited_<kind>` says how many items were named and not paid for. The cited lines are not compared with the
+item's own line (`A1b` asks whether the statement's tokens are in them). How a statement names an item:
+
+- a route: its normalised path as written in the statement, with the method if the statement writes one (`GET`, `POST` ...; no
+  method written: every method of the path); the path may be written with or without the prefix the source gives its router, and
+  with a prefix the source mounts the router at elsewhere (`include_router(prefix="/api")`, `app.use('/api', r)`, a contract's
+  `servers`); when a router is mounted with a prefix that is not a string literal (`prefix=settings.api_prefix`) the prefix is
+  unknown, and every tail of a documented path (except a lone placeholder) may be the route;
+- a command: its words, as consecutive words of one code span (`` `docugen start` ``, `` `credit grant` ``); a plain word is not a
+  command name;
+- a configuration key: an ALL-CAPS name anywhere in the statement; any other spelling (a settings field, `database_url`) in a code
+  span;
+- a class: a CamelCase name with two humps anywhere (`SessionRef`); a single word (`Session`) only in a code span.
+
+The value is the exact share over **all items of all kinds**, so the kinds with many items weigh most.
+
+**`B1` is file-level.** The statement must name the item **and** cite a file that defines it; the cited *lines* are not compared with
+the line where the item is defined. A range anywhere in a defining file pays: on the trial trees `SessionRef` is covered by a
+statement that cites `service/docugen_service/ids.py:1-5`, and the class is at line 59. Whether the statement's own names and
+numbers are in the cited lines is `A1b`'s question, not `B1`'s. A citation of a file that does not define the item does not pay,
+and neither does a range that does not exist in the file.
+
+**`A4`: stated against the extracted surface.** Routes: `GET /sessions/{id}` is written with an upper-case method and a path, inside
+a code span, a table row or a heading (not in running prose or a fenced block; a path with `...` is a pattern; an ALL-CAPS
+segment is the author's placeholder). It is found when the source has that method and path (an item whose method is `ANY` matches
+every method), under the same spellings as `B1`. Commands: a code span or a line of a `bash`/`sh`/`shell`/`console`/`zsh` block (a
+trailing backslash joins lines) that starts with a program of the source: its file name or path (`scripts/ops.py`, `python
+scripts/ops.py`), a dotted module after `-m`, a `prog=` string, or a console script of a `pyproject.toml`. The word after the program
+is the claim; a word after a group (a command that has sub-commands) is a claim too, and a word after a leaf command is an argument
+and is not. A flag before the sub-command makes the line ambiguous (counted, not a claim); another program (`git`, `npm`) is not
+read. It is what sees a route that was removed from the source and is still written in the documents, and a swapped method. Fewer
+than 10 claims is `not_measured`. Its findings are `route-not-in-source` and `command-not-in-source`, each with the document and the
+line of the first mention (never the text); `B1` has none. Not seen: a route that only infrastructure code defines (so a true statement about it reads as
+missing), a second-level command behind a flag, and an external API written in the documents the same way (a vendor's
+`POST /v1/charges` reads as a missing route).
+
+**`B2`: modules.** The directories directly under the source root that hold code (`py ts js java kt go rs rb php cs c cpp sh ...`),
+weighted by their non-blank lines of code; `tests`, `fixtures`, `vendor`, `build`, `dist`, `docs`, `examples`, hidden directories and
+the documents' own directory are skipped by name; files at the root are in no module. A module is named when a document (text,
+citation, `## Sources`, or a layout drawn in a code block; not an HTML comment) writes `dir/` at the start of a path or `` `dir` ``
+in a code span. A repository whose code is all under one directory (`src/`) has one module; more than 500 modules, or code beyond the
+64 MiB read limit, is `not_measured`. No module: `not_applicable`.
+
+**On the trial trees** (the DocuGen documents of the `fibtec-docugen-steps` checkout against the source snapshot `dq-src-82ca053`):
+the surface has 24 routes (all from the contract: the routes are written in CDK), 30 commands, 22 configuration keys and 34
+classes (the Python classes imported by name from 3 other files, of 131 public ones: `Config` and `Settings` are each defined in two
+files and the match is by the simple name, so both files of each are taken; 32 distinct names), 110 items in all. `B1` is 25 of 110
+(0.2273): the 24 routes are covered (each table row names `METHOD /path` and cites the contract's file), 1 of 34 classes
+(`SessionRef`) is, no command and no key is: the documents name 18 commands and 2 keys but cite a README, not the file that reads
+them. `A4` is 26 of 27 (0.884): 25 routes claimed, 24 found (the missing one is `POST
+/billing/webhook`, which only CDK defines) and 2 command lines, both found. `B2` is 25,454 of 25,454 lines: all 7 modules are named.
+
 ```bash
 python3 -m pytest tests/quality
 ```
 
-### Planted-error benchmark (offline, DQP-0.2.0)
+### Planted-error benchmark (offline, DQP-0.3.0)
 
 `docugen/quality/planted.py` and `bench.py` measure how often the scorer **misses a known error**: they put one error into
 a temporary copy of the documents (or of the source), score the copy, and compare with the score of the unchanged trees.
@@ -348,10 +435,11 @@ python3 -I -m docugen.quality.bench planted --docs DIR --source DIR [--per-class
 | 4 | `shifted-range-in` | a citation range moves 40 or more lines inside its file, to lines that hold no spelling of the statement's names | `A1b` |
 | 5 | `shifted-range-out` | a citation range moves past the file's last line | `A1a` |
 | 6 | `broken-link` | the target (or the anchor) of a relative link that resolved no longer does | `C1` |
-| 7 | `removed-definition` | in a copy of the **source**, the defining line of a documented identifier (or an OpenAPI path key) is deleted | `A2` |
+| 7 | `removed-definition` | in a copy of the **source**, the defining line of a documented identifier (or an OpenAPI path key) is deleted | per variant: `def-gone` (the name is gone from the whole source) `A2`; `route-key` (an OpenAPI path key) `A4`; `def-residual` (the name is still written elsewhere) none, a limit |
 | 8 | `negated-sentence` | a negation is inserted in a supported, cited statement | none (limit: the scorer reads tokens) |
 | 9 | `diagram-renamed-node` | in a `.mmd` or `.puml` source, a node is renamed everywhere it is written (its edges and its declaration) to a name found nowhere else | `A3` |
 | 10 | `diagram-swapped-edge` | in a `.mmd` or `.puml` source, the two ends of an edge are swapped | none (limit: no component reads edges) |
+| 11 | `added-definition` | in a copy of the **source**, a route or a command that no text of either tree names is added: a function under a route decorator appended to a Python file (`py-route`), an `add_parser` call beside one (`py-cli`), or a path key with a `get` operation before the first path key of an OpenAPI file (`openapi-path`) | `B1` |
 
 A plant is **missed** unless an expected component is measured both before and after and is strictly lower after. A fall of
 the overall score, and a component that turns `not_measured`, are counted apart and never count as a detection. A class
@@ -371,25 +459,38 @@ and `sites` the ones that passed every rule; under it, one `excluded:` line per 
 candidates each rule dropped, so that `cand = sites + excluded` (a test holds this, and recounts the candidates apart from
 the generators). The unit of a candidate is: a distinct identifier or integer of a statement (classes 1, 2), a citation
 (3 to 5; also each distinct named path for 3), a link target and, for a plain relative link with a fragment, its anchor (6),
-a documented identifier or an OpenAPI path key (7), a statement (8), a name an edge ends in or a declaration gives (9) or a line that is an edge or looks like one (10).
+a documented identifier or an OpenAPI path key (7), a statement (8), a name an edge ends in or a declaration gives (9) or a line that is an edge or looks like one (10), a file that has a place to add a route or a command beside (11: one candidate per file and kind of place).
 
 **What this does not test.** The plants go only into statements the scorer already judges fully supported and written on
 one line, so the table measures detection on those and says nothing about a statement that is already wrong, uncited, or has
 nothing for the scorer to read. On the trial trees (the DocuGen documents of the `fibtec-docugen-steps` checkout against the
 source snapshot `dq-src-82ca053`) there are 417 statements: 246 cited, 188 testable, 176 fully supported; 171 are uncited, 58
 cited but untestable and 12 scored below 1. Candidates and sites per class there (the same on seeds 1 and 2): 1: 487 and 177; 2: 142 and 46; 3: 548 and 469; 4: 348 and 106;
-5: 371 and 371; 6: 19 and 19; 7: 266 and 72; 8: 417 and 87; 9: 108 and 28; 10: 153 and 139. The largest exclusions are
+5: 371 and 371; 6: 19 and 19; 7: 266 and 72; 8: 417 and 87; 9: 108 and 28; 10: 153 and 139; 11: 6 and 6. The largest exclusions are
 class 1 `uncited` 227 and `external_name` 48; class 2 `uncited` 71; class 3 `not_in_source` 78 (a named path that is not a
 file of the source); class 4 `token_in_second_citation` 101, `untestable` 81 and `only_token_is_cited_path` 10 (a shifted
 range is not an error when another citation still holds the name, and a statement whose only token is the cited file's own
 path cannot be seen to lose it); class 7 `no_definition_found` 166 (a documented name with no recognised definition line:
 Python, JS/TS and Go shapes only) and `not_unique_definition` 28. Beyond the exclusions:
 
-- **Class 7** can only be seen by `A2` when the name is gone from the whole source, and `A2` reads neither routes nor
-  definitions. All 72 sites on the trial trees are a definition whose name is still written elsewhere in the source (in
-  the plants read, on 21 to 97 other lines: callers, the TypeScript client, the contract, the source's own `docs/`) or a
-  route key, so none can move `A2`; the output splits them as variants. Deleting the line also shifts later citations, so
-  `A1a`, `A1b` and `C2` may fall, which is recorded under "components that fell" and never counted.
+- **Class 7** is read per variant. `def-gone` (the name is written nowhere else in the source) is seen by `A2`, which reads
+  whether a name exists anywhere; `route-key` (an OpenAPI path key is deleted) is seen by `A4` when a document states that
+  route as `METHOD /path` and the source does not also define it in code; `def-residual` (the definition goes and the name is
+  still written elsewhere: callers, the TypeScript client, the contract, the source's own `docs/`) is seen by nothing, and stays a
+  documented limit of the scorer (`A2` asks whether a name exists, not whether it is defined). On the trial trees the 72 sites
+  are 53 `def-residual` and 19 `route-key`, none `def-gone`; of the plants (seeds 1 and 2, 30 each) every `route-key` was
+  detected by `A4` (7 of 7 and 3 of 3) and no `def-residual` was (0 of 23 and 0 of 27), so the class as a whole still misses and
+  does not meet the bar: the table shows the split. Deleting the line also shifts later citations, so `A1a`, `A1b`, `C2` and `B1` may
+  fall, which is recorded under "components that fell" and never counted.
+- **Class 11** adds a route or a command that no document can mention and expects `B1`, whose set of items grew by one that is
+  not covered. It is missed when `B1` was not measured before the plant (no item), when nothing was covered before (0 of n stays
+  0 of n + 1: the value did not fall) or when the surface went over 500 items. A file is a candidate when it has a host in plain
+  text: a Python decorator at the left margin on a name, a whole-statement `add_parser` call, a path key of a file that starts
+  with `openapi:` or `swagger:`; it is a site unless the scorer does not read it as the system (`not_system_code`: tests,
+  docs, examples, vendored and build directories), the decorator is on a name the scorer does not take for a router
+  (`receiver_not_read`) or the path key has no operation under it (`no_host_shape`). JavaScript, Spring and Go routes are not
+  planted. On the trial trees 6 sites (5 `py-cli`, 1 `openapi-path`; there is no Python route decorator) and 6 of 6 detected on
+  both seeds, which is below the floor of 30 plants.
 - **Classes 8 and 10** are limits of the scorer: no component can move (a token scorer does not read negation, and no
   component reads the edges of a diagram). They are planted and sized (87 and 139 sites), not rated.
 - **Class 9** is read by `A3`. A name that is only a *handle* (the node shows another text, as `Portal` in
@@ -409,8 +510,10 @@ Python, JS/TS and Go shapes only) and `not_unique_definition` 28. Beyond the exc
 
 **Versions.** The site rules (what a candidate is, each reason that excludes one, the windows, shifts and name forms) are
 part of `PLANTED_VERSION`. Any change to one of them is a new version, and the version in force when the first rating starts
-is the one that counts. `DQP-0.2.0` is the version in force: it expects `A3` of class 9 (which `DQP-0.1.0` listed as a limit),
-excludes handles and failing names from class 9, and reads the diagram file extensions of the scorer (`.pu` as well).
+is the one that counts. `DQP-0.3.0` is the version in force: it gives class 7 an expectation per variant (`route-key` expects `A4`,
+`def-gone` `A2`, `def-residual` none), adds class 11 with three reason words (`not_system_code`, `receiver_not_read`, `no_host_shape`),
+and changes no site rule of classes 1 to 10. `DQP-0.2.0` expected `A3` of class 9 (which `DQP-0.1.0` listed as a limit), excluded
+handles and failing names from class 9, and read the diagram file extensions of the scorer (`.pu` as well).
 `tests/quality/test_planted.py` pins the candidates and sites on the slice 1 fixture, so a change to a rule fails a test and
 has to be a version bump.
 

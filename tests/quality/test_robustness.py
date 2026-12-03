@@ -133,6 +133,142 @@ def test_count_words_equals_the_slashy_regex_it_replaced() -> None:
         assert count_words(text) == old, repr(text)
 
 
+# ── the surface checks (B1, A4, B2): hostile source and hostile documents, whole scorer, under the same limit ─────
+def _score_seconds(tmp_path: Path, docs: dict[str, str], src: dict[str, str]) -> tuple[float, object]:
+    d, s = tmp_path / "docs", tmp_path / "src"
+    for root, files in ((d, docs), (s, src)):
+        for rel, text in files.items():
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text)
+    start = time.monotonic()
+    report = score(str(d), str(s))
+    return time.monotonic() - start, report
+
+
+SURFACE_DOC = "# T\n\nThe route `GET /r1` is the first of the routes and it is cited here (a.py:1-2).\n"
+SURFACE_SOURCE_HOSTILE = {
+    "a very long decorator line": {"a.py": '@app.get("/' + "a" * 900_000 + '")\ndef f(): ...\n'},
+    "20,000 routes in code": {"a.py": "".join(f'@app.get("/r{i}")\ndef f{i}(): ...\n' for i in range(20_000))},
+    "20,000 routes in a contract": {"o.yaml": "openapi: 3.0.0\npaths:\n" + "".join(f"  /r{i}:\n    get: {{}}\n" for i in range(20_000))},
+    "20,000 express routes": {"r.ts": "".join(f"app.get('/r{i}', h);\n" for i in range(20_000))},
+    "20,000 spring routes": {"src/main/java/p/C.java": "".join(f'@GetMapping("/r{i}")\nvoid f{i}() {{}}\n' for i in range(20_000))},
+    "20,000 go routes": {"m.go": "".join(f'r.Get("/r{i}", h)\n' for i in range(20_000))},
+    "100,000 environment keys": {f"k{n}.py": "".join(f'os.environ["K_{n}_{i}"]\n' for i in range(33_000)) for n in range(3)},
+    "100,000 settings fields": {"s.py": "class S(BaseSettings):\n" + "".join(f"    f{i}: int = 0\n" for i in range(60_000))},
+    "20,000 commands": {"c.py": "s = p.add_subparsers()\n" + "".join(f"s.add_parser('c{i}')\n" for i in range(20_000))},
+    "20,000 classes": {"c.py": "".join(f"class C{i}:\n    pass\n" for i in range(20_000))},
+    "100,000 imported names": {f"i{n}.py": "".join(f"from x import n{n}_{i}\n" for i in range(33_000)) for n in range(3)},
+    "one import of 100,000 names": {"i.py": "from x import " + ", ".join(f"n{i}" for i in range(100_000)) + "\n"},
+    "250,000 class definitions": {f"c{n}.py": "".join(f"class C{n}_{i}:\n    pass\n" for i in range(38_000)) for n in range(7)},
+    "deeply nested parentheses": {"a.py": "x = " + "(" * 100_000 + "1" + ")" * 100_000 + "\n"},
+    "deeply nested lists": {"a.py": "x = " + "[" * 100_000 + "]" * 100_000 + "\n"},
+    "deeply nested calls": {"a.py": "x = " + "f(" * 50_000 + ")" * 50_000 + "\n"},
+    "deeply nested functions": {"a.py": "".join("  " * i + "def f():\n" for i in range(99)) + "  " * 99 + "pass\n"},
+    "an unclosed decorator": {"a.py": "@app.get(\n" * 100_000},
+    "a call chain on one line": {"a.py": "x = a" + ".b" * 100_000 + "\n"},
+    "a million empty lines": {"a.py": "\n" * 1_000_000},
+    "spring annotations that never close": {"src/main/java/p/C.java": "@RequestMapping(\n" * 50_000},
+    "a contract with thousands of servers": {"o.yaml": "openapi: 3.0.0\nservers:\n" + "  - url: https://h.example/x\n" * 50_000 + "paths:\n  /a:\n    get: {}\n"},
+    "20,000 top-level directories": {f"d{i}/a.py": "x = 1\n" for i in range(20_000)},
+}
+
+
+@pytest.mark.parametrize("name", sorted(SURFACE_SOURCE_HOSTILE))
+def test_a_hostile_source_is_scored_fast(name: str, tmp_path: Path) -> None:
+    seconds, report = _score_seconds(tmp_path, {"a.md": SURFACE_DOC}, SURFACE_SOURCE_HOSTILE[name])
+    assert seconds < LIMIT_SECONDS, (name, seconds)
+    assert report.result.components                                # type: ignore[attr-defined]
+
+
+def test_a_kind_over_five_hundred_items_is_not_measured_not_cut(tmp_path: Path) -> None:
+    _s, report = _score_seconds(tmp_path, {"a.md": SURFACE_DOC}, SURFACE_SOURCE_HOSTILE["20,000 routes in code"])
+    comps = {c.id: c for c in report.result.components}            # type: ignore[attr-defined]
+    assert comps["B1"].status == "not_measured" and comps["A4"].status == "not_measured"
+    assert comps["B1"].value is None and comps["A4"].value is None
+
+
+def test_twenty_thousand_top_level_directories_are_not_measured_by_b2(tmp_path: Path) -> None:
+    _s, report = _score_seconds(tmp_path, {"a.md": SURFACE_DOC}, SURFACE_SOURCE_HOSTILE["20,000 top-level directories"])
+    comps = {c.id: c for c in report.result.components}            # type: ignore[attr-defined]
+    assert comps["B2"].status == "not_measured"
+
+
+SURFACE_SOURCE = {"a.py": "".join(f'@app.get("/r{i}")\ndef f{i}(): ...\n' for i in range(400)) + "class SessionRef:\n    pass\n",
+                  "cli.py": "s = p.add_subparsers()\n" + "".join(f"s.add_parser('c{i}')\n" for i in range(50))}
+SURFACE_DOCS_HOSTILE = {
+    "100,000 route claims": "# T\n\n" + "".join(f"| `GET /x{i}` |\n" for i in range(100_000)),
+    "100,000 route claims in one line": "# T\n\n" + " ".join(f"`GET /x{i}`" for i in range(100_000)) + "\n",
+    "a route path that never ends": "# T\n\n`GET /" + "a" * 1_000_000 + "`\n",
+    "a path of 100,000 segments": "# T\n\n`GET " + "/a" * 100_000 + "`\n",
+    "50,000 code spans": "# T\n\n" + "".join(f"`word{i} start --x`\n\n" for i in range(50_000)),
+    "5,000 statements naming routes": "# T\n\n" + "".join(f"The routes `GET /r{i}` and `GET /r{i + 1}` are listed (a.py:1-2).\n\n" for i in range(5_000)),
+    "one statement of 40,000 identifiers": "# T\n\n" + " ".join(f"`SessionRef{i}`" for i in range(40_000)) + " (a.py:1-2).\n",
+    "100,000 distinct directory names": "# T\n\n" + " ".join(f"d{i}/f.py" for i in range(100_000)) + "\n",
+    "a shell block of 100,000 command lines": "# T\n\n```bash\n" + "cli.py c1 --x\n" * 100_000 + "```\n",
+    "a shell block that never closes": "# T\n\n```bash\n" + "cli.py c1 \\\n" * 100_000,
+    "a backslash line that continues for ever": "# T\n\n```sh\n" + "a \\\n" * 500_000 + "```\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(SURFACE_DOCS_HOSTILE))
+def test_a_hostile_document_is_scored_fast_against_a_real_surface(name: str, tmp_path: Path) -> None:
+    seconds, report = _score_seconds(tmp_path, {"a.md": SURFACE_DOCS_HOSTILE[name]}, SURFACE_SOURCE)
+    assert seconds < LIMIT_SECONDS, (name, seconds)
+    assert report.result.components                                # type: ignore[attr-defined]
+
+
+def test_the_surface_checks_alone_are_fast_on_twelve_thousand_statements(tmp_path: Path) -> None:
+    """The time of B1, A4 and B2 themselves (the other checks are linear in the same document and have their own tests)."""
+    from docugen.quality import citations, recall, surface
+    from docugen.quality.fs import Budget, list_tree, load_docs
+    from docugen.quality.mdparse import parse_markdown
+
+    for rel, text in SURFACE_SOURCE.items():
+        (tmp_path / "src").mkdir(exist_ok=True)
+        (tmp_path / "src" / rel).write_text(text)
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "a.md").write_text("# T\n\n" + "".join(
+        f"The routes `GET /r{i % 400}` and `POST /r{i % 400}` and the class SessionRef and `cli.py c{i % 50}` are listed (a.py:1-2).\n\n"
+        for i in range(12_000)))              # 1.6 MB: a document is read up to 2 MiB
+    budget = Budget()
+    docset = load_docs(str(tmp_path / "docs"), budget)
+    source = list_tree(str(tmp_path / "src"), budget)
+    parsed = [parse_markdown(d.path, d.text) for d in docset.docs]
+    stmts = citations.statements(parsed, budget)
+    files = citations.SourceFiles(source)
+    scanned = surface.scan_all(source, budget)
+    assert len(stmts) == 12_000
+    start = time.monotonic()
+    b1 = recall.recall(scanned.items, stmts, files, budget)
+    a4, _findings = recall.precision(scanned.items, parsed, docset, budget)
+    b2 = recall.module_coverage(scanned, docset, budget)
+    assert time.monotonic() - start < 2.0
+    assert (b1.status, a4.status, b2.status) == ("measured", "measured", "not_applicable")     # 400 routes, 50 commands: each under 500
+
+
+def test_the_surface_checks_read_code_spans_with_a_linear_pattern(tmp_path: Path) -> None:
+    """``md_policy._CODE_SPAN``, which the rest of the scorer uses, is cubic on a run of backticks (500 of them take 0.5 s, 2,000
+    take 80 s: a known hazard of the validator's pattern, not changed here). The surface checks have their own bounded one."""
+    from docugen.quality import recall
+
+    hostile = ["`" * 200_000, "a`" * 100_000, "``a" * 70_000, "`" + "a" * 299 + "`" + "b" * 300_000, "`a`" * 60_000]
+    start = time.monotonic()
+    for text in hostile:
+        recall.named_roots(text)
+        recall._spans(text)
+        recall.command_lines(text)
+        recall.route_claims(text)
+    assert time.monotonic() - start < LIMIT_SECONDS
+    assert recall._spans("run `api` and ``a b`` and `` and `x") == ["api", "a b"]
+
+
+def test_more_classes_than_the_scan_keeps_make_the_surface_checks_not_measured_never_partial(tmp_path: Path) -> None:
+    """Over ``MAX_CLASSES`` (200,000) B3's own scan stops; the surface checks, which share the scan, are not measured too."""
+    seconds, report = _score_seconds(tmp_path, {"a.md": SURFACE_DOC}, SURFACE_SOURCE_HOSTILE["250,000 class definitions"])
+    comps = {c.id: c for c in report.result.components}            # type: ignore[attr-defined]
+    assert seconds < LIMIT_SECONDS
+    assert all(comps[cid].status == "not_measured" and comps[cid].value is None for cid in ("B1", "A4", "B2", "B3"))
 # ── the bounded code-span pattern reads what the validators' pattern reads ─────────────────────────────────
 from docugen.quality import links as _links_module  # noqa: E402
 from docugen.quality import mdparse as _mdparse_module  # noqa: E402
