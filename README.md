@@ -14,7 +14,8 @@ commit, with no credentials.
 | `plugins/docugen-box/` | the Claude Code plugin the agent runs under inside the DocuGen box (a sealed container, one per documentation session; source read-only, no inbound connections, outbound HTTPS only): the session contract, the verify skill and `docugen-src` |
 | `docugen/verify/` | the validators, standard library only: they decide what may enter DocuGen (uploaded archives, secrets) and what may leave it (Markdown, SVG, diagram sources, PDFs, the output tree and its provenance manifest). The same code runs in the box, in the delivery step and in CI |
 | `docugen/box/` | what runs around the agent in the box: the status vocabulary, the supervisor that lets nothing but status lines out of a session, the transfer of source in and output out, the provenance manifest, and the printing of PDFs |
-| `tests/` | the tests of all three, with hostile inputs built in code rather than committed |
+| `docugen/quality/` | the documentation-quality scorer (DQ), standard library only and offline: grounding and coverage checks of delivered documents against their source. Provisional, not wired into delivery, shown to nobody |
+| `tests/` | the tests of all four, with hostile inputs built in code rather than committed |
 
 ### The plugin: `plugins/docugen-box`
 
@@ -211,6 +212,44 @@ The steps are plain functions (`pre_step`, `post_step`), so the same code can ru
 - **Not root (the fallback).** One user does everything. After the extraction the source is made read-only by mode bits and
   the scratch files live in the work directory. The separation is then only as strong as the agent's own permission
   rules and the deliver step, which re-hashes its own copy of the source.
+
+## Quality scorer (offline, DQ-0.1.0)
+
+`docugen/quality/` scores how well a set of delivered Markdown documents is grounded in the source it describes. It is
+**grounding and coverage checks, not a measure of accuracy**: it reads tokens (names, numbers, quoted strings), not meaning.
+It uses no model, runs and imports nothing it reads, reads no clock to compute a value and draws no random number, so the
+same two trees always give the same answer. Standard library only (Python 3.11+), so it can run unchanged in the box
+image, a Lambda or CI. Version `DQ-0.1.0` names the checks, the weights and the caps together, and all of them are
+**provisional**: the weights are the design report's guess and are one table in `model.py` (replaceable by `--weights`).
+Nothing calls it from delivery and nothing shows its number to a customer.
+
+```bash
+python3 -I -m docugen.quality score --docs DIR --source DIR [--json] [--weights FILE] [--docs-mount PATH]
+```
+
+`--docs` is the directory of delivered documents, `--source` the source tree. `--docs-mount` says where the documents sit in
+the repository, which decides how `../` links resolve (default: where `--docs` lies inside `--source`, else `docs`). The exit
+status is 0 whenever the scorer ran, whatever the score; 2 on a usage or I/O error. The output carries only rule ids,
+counts, document paths and line numbers, never the text of a statement or of a source line.
+
+| Id | Check | Kind | Weight |
+|---|---|---|---|
+| `A1a` | a citation `path:N` or `path:N-M` names a regular file of the source (never through a symbolic link, never outside the root), `1 <= N <= M <= lines`, the range is not blank; also reported: whether each document's `## Sources` list equals the files it cites | precision (Wilson lower bound, 90% one-sided) | 5 |
+| `A1b` | the identifiers, numbers, paths and quoted strings of a statement that carries a citation are in the cited lines +-5 (1), elsewhere in the cited file (0.5) or nowhere (0); statements with no such token are untestable and counted | precision on "scored 1"; the mean is in the detail | 15 |
+| `A2` | the identifiers, paths and `--flags` the documents name exist in the source's text files; external names (standard library, frameworks, formats) are excluded and counted | precision | 15 |
+| `C1` | relative links and anchors resolve (GitHub's slug rule); web addresses are not fetched, they are excluded and counted | precision | 5 |
+| `C2` | the share of statements (table rows, list items, sentences) whose citations all passed `A1a` | coverage (exact ratio) | 10 |
+
+A component is `measured`, `not_applicable` or `not_measured`; the last two have no value, never count as 0 or 1 and never
+enter the mean. A precision-type check with fewer than 10 cases is `not_measured`. Evidence is the measured share of the
+applicable weight; below 0.7 there is **no score**. Caps are minimums: `A1b` below 0.5 caps the score at 0.5, `A2` below 0.7
+at 0.6. Limits: 40 s per run (a component that cannot finish is `not_measured`), 1 MiB per source file, 64 MiB of source
+text, 2 MiB per document; over a limit the component is `not_measured`, never a partial number. Not built yet: diagrams,
+surface recall, module coverage, structure.
+
+```bash
+python3 -m pytest tests/quality
+```
 
 ## Tests
 
