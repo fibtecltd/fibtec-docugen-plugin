@@ -112,8 +112,8 @@ def test_the_classes_are_the_ten_of_the_brief() -> None:
     assert {c.key: c.expected for c in CLASSES} == {
         "wrong-identifier": ("A1b", "A2"), "wrong-number": ("A1b",), "invented-file": ("A1a", "A2"),
         "shifted-range-in": ("A1b",), "shifted-range-out": ("A1a",), "broken-link": ("C1",), "removed-definition": ("A2",),
-        "negated-sentence": (), "diagram-renamed-node": (), "diagram-swapped-edge": ()}
-    assert {c.key for c in CLASSES if c.limit} == {"negated-sentence", "diagram-renamed-node", "diagram-swapped-edge"}
+        "negated-sentence": (), "diagram-renamed-node": ("A3",), "diagram-swapped-edge": ()}
+    assert {c.key for c in CLASSES if c.limit} == {"negated-sentence", "diagram-swapped-edge"}      # a renamed node is read by A3
 
 
 # ── each mutator lands where it claims ───────────────────────────────────────────────────────────────────────
@@ -274,7 +274,8 @@ def test_diagram_plants_edit_only_diagram_sources(tmp_path: Path) -> None:
         new_a, new_b = ARROW_SPLIT.split(e.new)
         assert new_a.strip() == b and new_b.strip() == a
     c2, _d, _s, nodes = plants_of(tmp_path / "again", "diagram-renamed-node", k=50)
-    assert {p.edits[0].old for p in nodes} == {"Client", "PortalApi", "Table", "KeyApi"}
+    # ``PortalApi``, ``Table`` and ``KeyApi`` are handles (each node shows another text): renaming them changes no label
+    assert {p.edits[0].old for p in nodes} == {"Client"} and len(nodes) == 1 and len(nodes[0].edits) == 4
     for plant in nodes:
         old = plant.edits[0].old
         with P.temp_world(c2, plant, scratch(tmp_path)) as (d, _s2):
@@ -490,12 +491,11 @@ def test_a_wrong_number_in_a_statement_with_no_citation_is_a_miss(tmp_path: Path
     assert v2.detected and v2.moved == ("A1b",)
 
 
-def test_negation_and_diagram_plants_are_planted_and_reported_as_limits(tmp_path: Path) -> None:
+def test_negation_and_swapped_edge_plants_are_planted_and_reported_as_limits(tmp_path: Path) -> None:
     docs, src = bulk(tmp_path)
     c = corpus_of(docs, src)
     base = score(str(docs), str(src), docs_mount=c.mount).result
-    for key, limit in (("negated-sentence", "token_scorer"), ("diagram-renamed-node", "no_component"),
-                       ("diagram-swapped-edge", "no_component")):
+    for key, limit in (("negated-sentence", "token_scorer"), ("diagram-swapped-edge", "no_component")):
         cls = CLASS_BY_KEY[key]
         assert cls.expected == () and cls.limit == limit
         plants = P.choose(c, cls, 1, 6).plants
@@ -761,5 +761,63 @@ FIXTURE_CANDIDATES_AND_SITES = {
 
 def test_the_site_rules_are_frozen_with_the_version(fixture_copy: tuple[Path, Path]) -> None:
     c = corpus_of(*fixture_copy)
-    assert P.PLANTED_VERSION == "DQP-0.1.0"
+    assert P.PLANTED_VERSION == "DQP-0.2.0"
     assert {k: tally(c, k)[:2] for k in CLASS_BY_KEY} == FIXTURE_CANDIDATES_AND_SITES
+
+
+# ── class 9: a renamed diagram node is read by A3 ────────────────────────────────────────────────────────────
+STEP_NAMES = [f"step_{ch}" for ch in "abcdefghijkl"]          # twelve snake_case names that the source defines
+
+
+def node_tree(tmp_path: Path, extra: dict[str, str] | None = None) -> tuple[Path, Path]:
+    src = {"flow.py": "".join(f"def {n}():\n    return 1\n\n" for n in STEP_NAMES)}
+    states = "stateDiagram-v2\n" + "".join(f"    {a} --> {b}\n" for a, b in zip(STEP_NAMES, STEP_NAMES[1:], strict=False))
+    return write_tree(tmp_path / "docs", {"d.md": "# T\n", "diagrams/flow.mmd": states, **(extra or {})}), \
+        write_tree(tmp_path / "src", src)
+
+
+def test_a_renamed_node_makes_a3_fall(tmp_path: Path) -> None:
+    docs, src = node_tree(tmp_path)
+    c = corpus_of(docs, src)
+    base = score(str(docs), str(src), docs_mount=c.mount).result
+    assert (base.component("A3").status, base.component("A3").k, base.component("A3").n) == ("measured", 12, 12)
+    ch = P.choose(c, CLASS_BY_KEY["diagram-renamed-node"], 1, 99)
+    assert (ch.candidates, ch.sites, ch.excluded, ch.rejected) == (12, 12, (), 0)
+    assert {p.variant for p in ch.plants} == {"node_read"}
+    for plant in ch.plants:
+        v = P.run_plant(c, plant, base, scratch(tmp_path))
+        assert v.detected and v.moved == ("A3",), plant.uid
+
+
+def test_a_handle_is_not_a_site_because_the_picture_does_not_change(tmp_path: Path) -> None:
+    docs, src = bulk(tmp_path)
+    assert tally(corpus_of(docs, src), "diagram-renamed-node") == (6, 1, {"handle_only": 5})
+    docs2, src2 = node_tree(tmp_path / "two", {"diagrams/c.puml": "@startuml\n[Step A] as step_a\n[Step B] as step_b\nstep_a --> step_b\n@enduml\n"})
+    t = tally(corpus_of(docs2, src2), "diagram-renamed-node")
+    assert t == (14, 12, {"handle_only": 2})
+
+
+def test_a_label_the_source_does_not_hold_is_not_a_site(tmp_path: Path) -> None:
+    """A node that A3 already fails has nothing to make worse (plain text test: the name is nowhere in the source)."""
+    docs, src = node_tree(tmp_path, {"diagrams/g.mmd": "stateDiagram-v2\n    GhostlyNode --> PhantomNode\n"})
+    assert tally(corpus_of(docs, src), "diagram-renamed-node") == (14, 12, {"not_in_source": 2})
+
+
+def test_plain_words_and_unclassified_diagrams_are_planted_and_missed_as_limits(tmp_path: Path) -> None:
+    docs, src = node_tree(tmp_path, {
+        "diagrams/p.mmd": "stateDiagram-v2\n    queued --> running\n",
+        "diagrams/u.puml": "@startuml\nparticipant Alice\nparticipant Bob\nAlice -> Bob : hi\n@enduml\n"})
+    c = corpus_of(docs, src)
+    base = score(str(docs), str(src), docs_mount=c.mount).result
+    ch = P.choose(c, CLASS_BY_KEY["diagram-renamed-node"], 1, 99)
+    assert dict(ch.site_variants) == {"node_plain": 2, "node_read": 12, "unclassified": 2}
+    for plant in ch.plants:
+        v = P.run_plant(c, plant, base, scratch(tmp_path))
+        if plant.variant == "node_read":
+            assert v.detected
+        else:                       # a plain word is not an identifier-shaped label; an unclassified diagram is not read at all
+            assert not v.detected and v.moved == (), plant.uid
+
+
+def test_class_nine_counts_on_the_slice_one_fixture_are_unchanged(fixture_copy: tuple[Path, Path]) -> None:
+    assert tally(corpus_of(*fixture_copy), "diagram-renamed-node") == (0, 0, {})

@@ -102,11 +102,16 @@ def test_a_run_on_a_tree_with_enough_sites_meets_for_the_classes_the_scorer_sees
         assert r.sites == sites and r.planted == sites and r.detected == sites and not r.meets, key
         assert r.to_dict()["sites_below_min"] is True
     # the classes the scorer cannot see by design
-    for key in ("negated-sentence", "diagram-renamed-node", "diagram-swapped-edge"):
+    for key in ("negated-sentence", "diagram-swapped-edge"):
         r = by[key]
         assert r.cls.limit and r.cls.expected == () and r.detected == 0 and r.missed == r.planted and not r.meets
         assert r.overall_fell == 0 and r.moved == {}
     assert by["negated-sentence"].planted == 30 and by["diagram-swapped-edge"].planted == 7
+    # a renamed node is read by A3, but these two diagrams name no identifier-shaped label, so A3 is not measured before the
+    # plant (too few cases): the one site that is not a handle (``Client``) is a miss, and the table says why
+    r9 = by["diagram-renamed-node"]
+    assert r9.cls.limit is None and r9.cls.expected == ("A3",) and r9.expected_baseline == {"A3": "not_measured"}
+    assert (r9.candidates, r9.sites, r9.planted, r9.detected) == (6, 1, 1, 0) and r9.excluded == {"handle_only": 5}
     assert (tree_hash(docs), tree_hash(src)) == before
     assert list((tmp_path / "scratch").iterdir()) == []
 
@@ -125,7 +130,7 @@ def test_the_slice_one_fixture_end_to_end(tmp_path: Path) -> None:
     before = (tree_hash(FIXTURE_DOCS), tree_hash(FIXTURE_SOURCE))
     res = run_planted(str(FIXTURE_DOCS), str(FIXTURE_SOURCE), per_class=30, seed=9, tmp_root=scratch(tmp_path))
     by = {r.cls.key: r for r in res.rows}
-    assert res.baseline["score"] is not None and res.scorer_version == "DQ-0.1.0"
+    assert res.baseline["score"] is not None and res.scorer_version == "DQ-0.2.0"
     one = by["wrong-identifier"]
     assert (one.sites, one.planted, one.detected, one.meets) == (30, 30, 30, True)
     assert by["shifted-range-in"].sites == 0 and by["shifted-range-in"].upper_bound is None     # the fixture's files are short
@@ -201,8 +206,8 @@ def test_every_string_in_the_json_is_a_fixed_word(tmp_path: Path, capsys: pytest
     data = json.loads(capsys.readouterr().out)
     values = {c.key for c in CLASSES} | {x for c in CLASSES for x in c.expected} | {c.limit for c in CLASSES if c.limit}
     values |= set(REASONS)                                          # the reason words are keys of "excluded" and "not_eligible"
-    values |= {"A1a", "A1b", "A2", "C1", "C2", "measured", "not_measured", "not_applicable", "absent",
-               "docugen.quality.bench planted", "DQP-0.1.0", "DQ-0.1.0",
+    values |= {"A1a", "A1b", "A2", "A3", "B3", "C1", "C2", "measured", "not_measured", "not_applicable", "absent",
+               "docugen.quality.bench planted", "DQP-0.2.0", "DQ-0.2.0", "node_read", "node_plain", "unclassified",
                "snake", "camel", "env", "word", "integer", "cited-path", "named-path", "forward", "backward", "beyond-end",
                "target", "anchor", "def-gone", "def-residual", "route-key", "negation", "node", "edge"}
     schema = {"tool", "version", "scorer_version", "seed", "per_class", "min_planted", "max_miss_bound", "confidence",
@@ -229,7 +234,7 @@ def test_every_string_in_the_json_is_a_fixed_word(tmp_path: Path, capsys: pytest
     walk(data, vals, keys)
     assert set(vals) <= values, set(vals) - values
     assert set(keys) <= schema | values, set(keys) - schema - values              # keys are schema words, class keys, ids, variants
-    assert data["seed"] == 0 and data["per_class"] == 3 and data["scorer_version"] == "DQ-0.1.0"
+    assert data["seed"] == 0 and data["per_class"] == 3 and data["scorer_version"] == "DQ-0.2.0"
     assert {row_["class"] for row_ in data["classes"]} == {c.key for c in CLASSES}
     assert data["baseline"]["components"]["A1b"]["status"] == "measured"
 
@@ -238,7 +243,7 @@ def test_the_text_output_prints_the_seed_the_table_and_the_limits(tmp_path: Path
     docs, src = bulk(tmp_path)
     assert bench.main(["planted", "--docs", str(docs), "--source", str(src), "--per-class", "30", "--seed", "21"]) == 0
     text = capsys.readouterr().out
-    assert "seed 21" in text and "per-class 30" in text and "DQP-0.1.0" in text and "scorer DQ-0.1.0" in text
+    assert "seed 21" in text and "per-class 30" in text and "DQP-0.2.0" in text and "scorer DQ-0.2.0" in text
     assert "limit (token_scorer)" in text and "limit (no_component)" in text
     assert "24 sites, fewer than 30: cannot meet" in text                              # the links
     assert text.count("\n") > 12 and "wrong-identifier" in text and "meets" in text
