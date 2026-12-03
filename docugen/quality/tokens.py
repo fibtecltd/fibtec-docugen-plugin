@@ -185,17 +185,37 @@ _PLACEHOLDER = re.compile(r"\{[^}]*\}|/?\.\.\./?|…")
 _CAPS_SEGMENT = re.compile(r"(?<=[-_/:=?.&])[A-Z][A-Z0-9]*(?=[-_/:=?.&]|$)")
 
 
+# An ALL-CAPS segment that is the NAME OF A FILE is not a placeholder: ``service/README.md``, ``docs/CHANGELOG.md``,
+# ``src/MY_FILE.py`` (a final ``STEM.ext``), and the usual extensionless ones at the end of a path (``a/LICENSE``).
+# ``/workspace/REPO`` and ``x/ENV/y`` stay placeholders: a bare capital name that is not one of these is the author's.
+_CAPS_FILE_NAMES = frozenset({"README", "LICENSE", "LICENCE", "NOTICE", "AUTHORS", "CODEOWNERS", "COPYING",
+                              "CHANGELOG", "CONTRIBUTING", "MAINTAINERS", "MANIFEST", "VERSION", "SECURITY"})
+_CAPS_FINAL_WITH_EXT = re.compile(r"[A-Z][A-Z0-9_-]*\.[A-Za-z0-9]{1,8}")
+
+
+def _is_file_name_segment(token: str, m: re.Match[str]) -> bool:
+    """Is this ALL-CAPS hit inside the FINAL path segment, and is that segment a file name (``STEM.ext``, or a known bare name)?"""
+    slash = token.rfind("/")
+    if slash < 0 or m.start() <= slash:
+        return False
+    final = token[slash + 1:]
+    return bool(_CAPS_FINAL_WITH_EXT.fullmatch(final)) or final in _CAPS_FILE_NAMES
+
+
 def fragments(token: str) -> list[str] | None:
     """The fixed parts of a token that has placeholders (``{id}``, ``...``, an ALL-CAPS segment), else None.
 
     ``/sessions/{id}/start`` -> ``/sessions/``, ``/start``; ``docugen-ENV-box`` -> ``docugen-``, ``-box``;
-    ``store.transition(...`` -> ``store.transition(``. Parts shorter than 2 characters are dropped.
+    ``store.transition(...`` -> ``store.transition(``. Parts shorter than 2 characters are dropped. The name of a
+    file written in capitals (``service/README.md``, ``a/LICENSE``) is a name, not a placeholder.
     """
     work = token
     has = bool(_PLACEHOLDER.search(work))
-    if re.search(r"[a-z]", work) and _CAPS_SEGMENT.search(work):
-        work = _CAPS_SEGMENT.sub("\x00", work)
-        has = True
+    if re.search(r"[a-z]", work):
+        hits = [m for m in _CAPS_SEGMENT.finditer(work) if not _is_file_name_segment(work, m)]
+        if hits:
+            work = _CAPS_SEGMENT.sub(lambda m: m.group(0) if _is_file_name_segment(token, m) else "\x00", work)
+            has = True
     if not has:
         return None
     work = _PLACEHOLDER.sub("\x00", work)

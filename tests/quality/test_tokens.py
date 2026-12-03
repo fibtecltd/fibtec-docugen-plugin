@@ -199,3 +199,26 @@ def test_call_form_is_its_name() -> None:
 def test_short_names_and_links_are_not_identifiers() -> None:
     got = idents("`id` and [text](https://example.com/some_path.py) and a_b")
     assert ("ident", "id") not in got and not any("example" in v for _, v in got)
+
+
+# ── placeholders: the name of a file written in capitals is a name ─────────────────────────────
+@pytest.mark.parametrize("token", [
+    "service/README.md", "docs/README.md", "a/CHANGELOG.md", "src/MY_FILE.py", "docs/PULL_REQUEST_TEMPLATE.md",
+    "a/LICENSE", "a/CODEOWNERS", "repo/SECURITY",
+])
+def test_a_capital_file_name_is_not_a_placeholder(token: str) -> None:
+    assert fragments(token) is None
+
+
+@pytest.mark.parametrize("token, expected", [
+    ("docugen-ENV-box", ["docugen-", "-box"]),
+    ("x/ENV/y", ["x/", "/y"]),
+    ("/workspace/REPO", ["/workspace/"]),                    # a bare capital name at the end that is not a known file
+    ("a/REPO.d/x", ["a/", ".d/x"]),                          # not the final segment
+    ("a/ENV-box.sh", ["a/", "-box.sh"]),                     # the final segment has lower case in its stem: the author's
+    ("dgk_KEY_ID_SECRET", ["dgk_"]),
+    ("ingest-would-refuse:RULE", ["ingest-would-refuse:"]),
+    ("x/ENV/README.md", ["x/", "/README.md"]),             # a placeholder directory before a capital file name
+])
+def test_other_capital_segments_stay_placeholders(token: str, expected: list[str]) -> None:
+    assert fragments(token) == expected
