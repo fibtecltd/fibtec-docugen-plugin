@@ -17,7 +17,8 @@ import re
 from bisect import bisect_right
 from dataclasses import dataclass, field
 
-from ..verify.md_policy import _CODE_SPAN, _FENCE
+from ..verify.md_policy import _FENCE
+from .codespan import CODE_SPAN as _CODE_SPAN
 from .tokens import has_alpha
 
 _HEADING = re.compile(r"^ {0,3}(#{1,6})(?=\s|$)\s*(.*?)\s*$")

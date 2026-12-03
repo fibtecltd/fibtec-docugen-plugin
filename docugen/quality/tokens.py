@@ -16,7 +16,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from ..verify.md_policy import _CODE_SPAN  # the Markdown validator's own code-span rule (single source of truth)
+from .codespan import CODE_SPAN as _CODE_SPAN  # the validator's code-span rule with its opening run bounded (codespan.py)
 from .external_names import is_external
 
 # Extensions of files a citation or a path in prose may name. A token such as ``api.example.com:443`` is NOT a
