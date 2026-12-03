@@ -64,6 +64,23 @@ python3 -P -m docugen.verify pdf docs/pdf/              # exit 0 clean, 1 findin
 `-P` (or `-I` once installed) keeps the working directory off `sys.path`, so a file named `json.py` in the directory
 being checked cannot shadow the standard library.
 
+**Hostile text takes linear time.** The validators run in the box and in the delivery step (timeout 120 s) on text that a
+hostile repository shapes, and a regular expression cannot be interrupted, so every pattern of `md_policy` must take time
+linear in the line. Five of its patterns did not (found 2026-12-03 by timing single characters, pairs and constructs
+repeated to 30 KB): the code span (cubic on a run of backticks), the inline link and image (quadratic on `[a](` repeated),
+the reference image and the comment (quadratic where a start finds no terminator), and the tag (quadratic on `<a ` repeated
+and on `<` followed by a long run of white space). The first four are now read by `docugen/verify/md_scan.py` in one linear
+pass each, and the tag pattern has one run of white space where it had two and runs on the text up to its last `>`.
+**The verdict is the same**: nothing is skipped over a length bound, so a link whose target is 100,000 characters long is
+policy-checked whole, and `tests/verify/test_md_policy_linear.py` keeps the old patterns as the oracle and compares them
+with the new readers on random strings, on every line of every Markdown file of this repository and of the delivered
+documents, and through the whole old `check_markdown`. 120 KB of `[a](` took about 100 s before and takes
+0.02 s now, and 2 MiB of it takes under a second; a document of 2 MiB of nothing but blank lines takes about 2 s (a fixed cost
+per line, as before).
+**The pin is not moved by this change.** The box and the delivery step run the commit named in the two `libs.lock` files
+(`fibtec-docugen` and `claude-docker-ecs`); they keep running the old patterns until the owner moves both locks to a commit that
+holds this change and re-runs the contract tests.
+
 ### The supervisor: `docugen/box`
 
 The box image starts the agent as `python3 -P -m docugen.box -- claude ARGS... -p PROMPT`. The supervisor runs
@@ -252,7 +269,7 @@ A component is `measured`, `not_applicable` or `not_measured`; the last two have
 enter the mean. A precision-type check with fewer than 10 cases is `not_measured`. Evidence is the measured share of the
 applicable weight; below 0.7 there is **no score**. Caps are minimums: `A1b` below 0.5 caps the score at 0.5, `A2` below 0.7
 at 0.6. The weights add up to 100. Limits: 40 s per run (a component that cannot finish is `not_measured`), 1 MiB per source file, 64 MiB of source
-text, 2 MiB per document; over a limit the component is `not_measured`, never a partial number. Hostile text is bounded by the patterns themselves, not by the time budget (a regular expression cannot be interrupted): the scorer's own patterns are linear or bounded (a link whose text or target is longer than 300 characters is not read, a brace placeholder longer than 200 characters is not a placeholder, and a code span fenced by more than 8 backticks is not read as a span: the validators' own code-span pattern is cubic on a long run of backticks, so the scorer uses `docugen/quality/codespan.py`, which is the same rule with the opening run bounded and is held equal to it on every text whose backtick runs are 8 or shorter), and `tests/quality/test_robustness.py` scores 28 kinds of pathological document in under 3 seconds each; a 2 MiB document of nothing but `[a](` still takes about 15 seconds. The surface checks add their own hostile cases to the same
+text, 2 MiB per document; over a limit the component is `not_measured`, never a partial number. Hostile text is bounded by the patterns themselves, not by the time budget (a regular expression cannot be interrupted): the scorer's own patterns are linear or bounded (a link whose text or target is longer than 300 characters is not read, a brace placeholder longer than 200 characters is not a placeholder, and a code span fenced by more than 8 backticks is not read as a span: the validators' own code-span pattern was cubic on a long run of backticks (it is linear since `docugen/verify/md_scan.py`), so the scorer uses `docugen/quality/codespan.py`, which is the same rule with the opening run bounded and is held equal to it on every text whose backtick runs are 8 or shorter), and `tests/quality/test_robustness.py` scores 28 kinds of pathological document in under 3 seconds each; a 2 MiB document of nothing but `[a](` still takes about 15 seconds. The surface checks add their own hostile cases to the same
 file (a decorator line of 900 KB, 20,000 routes, 100,000 environment keys, source nested 100,000 deep, 100,000 route claims in a
 document): each is scored in under 3 seconds. Not built yet: structure.
 

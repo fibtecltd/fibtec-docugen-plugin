@@ -13,6 +13,12 @@ on GitHub and in other viewers, so what it may contain is limited to what is ine
 - no bidirectional-control or NUL characters, and no zero-width spaces (text that hides from review).
 
 Code (fenced blocks and inline code spans) is inert and is not link- or HTML-checked.
+
+**Every pattern here runs in time linear in the line.** This module runs in the box and in the trusted delivery step on text
+that a hostile repository can shape, and a regular expression cannot be interrupted, so a pattern that takes more than linear
+time on some text is a way to stop delivery. The readers that need more than a regular expression can give (code spans, inline
+links, images that use a reference, comments) are in ``md_scan``; they find what the old patterns found, with no length over
+which input is skipped. The remaining patterns are linear by construction (see the notes at ``_TAG``).
 """
 
 from __future__ import annotations
@@ -20,9 +26,13 @@ from __future__ import annotations
 import html
 import posixpath
 import re
+from collections.abc import Iterator
 from urllib.parse import unquote
 
 from .common import Finding
+from .md_scan import CODE_SPAN as _CODE_SPAN  # noqa: F401  (the old name; linear, and what the scorer's tests compare with)
+from .md_scan import INLINE_LINK as _INLINE_LINK  # noqa: F401
+from .md_scan import drop_comments, image_reference_labels, inline_links, strip_code_spans
 
 MAX_BYTES = 2 * 1024 * 1024
 ALLOWED_TAGS = frozenset({"br", "hr", "details", "summary", "sub", "sup", "kbd"})
@@ -33,14 +43,26 @@ DOCS_ROOT = "docs"
 _BIDI = re.compile("[‪-‮⁦-⁩\x00]")
 _HIDDEN = re.compile("[​⁠]|(?<!^)﻿")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-_CODE_SPAN = re.compile(r"(`+)(?:(?!\1).)+?\1")
+# ``_CODE_SPAN`` and ``_INLINE_LINK`` (imported above) used to be the compiled patterns ``(`+)(?:(?!\1).)+?\1`` (cubic on a run of
+# backticks) and a link pattern with a nested quantifier (quadratic on a run of ``[a](``); they are now readers in ``md_scan``
+# with the same ``finditer``/``search`` results, and ``check_markdown`` calls the functions directly.
 _AUTOLINK = re.compile(r"<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*)>")
-_TAG = re.compile(r"<\s*(/?)\s*([A-Za-z][A-Za-z0-9-]*)\b([^>]*)>")
+# ``\s*(/?)\s*`` was two runs of white space around an optional slash: ``<`` and a long run of white space with no name after it
+# made the engine try every split of the run between them (quadratic). ``\s*(?:(/)\s*)?`` reads the same text (white space,
+# optionally a slash and more white space, then the name) with one way to split it. (A possessive ``\s*+`` would do too, but it
+# is Python 3.11+ syntax and a pattern that does not compile would stop every validator at import.) Group 1 is the slash or
+# ``None`` (it was the slash or an empty string; nothing reads it); groups 2 and 3 are the name and the attributes, as before.
+# The ``[^>]*>`` that ends a tag scans on to the end of the line when there is no ``>``, once for every ``<``: ``_tags`` below
+# gives the pattern a text that ends at its last ``>``, which no match can pass, so the scan always stops.
+_TAG = re.compile(r"<\s*(?:(/)\s*)?([A-Za-z][A-Za-z0-9-]*)\b([^>]*)>")
 _DECL = re.compile(r"<![A-Za-z\[]|<\?")
-_INLINE_LINK = re.compile(r"(!?)\[(?:[^\[\]]|\[[^\]]*\])*\]\(\s*<?([^)\s>]*)>?(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)")
 _REF_DEF = re.compile(r"^ {0,3}\[([^\]]+)\]:\s*<?(\S+?)>?(?:\s+.*)?$")
-_REF_IMAGE = re.compile(r"!\[[^\]]*\]\[([^\]]*)\]")
 _SCHEME = re.compile(r"^([a-z][a-z0-9+.-]*):")
+
+
+def _tags(text: str) -> Iterator[re.Match[str]]:
+    """The matches of ``_TAG`` in ``text``: the same as on the whole text, in time linear in its length."""
+    return _TAG.finditer(text, 0, text.rfind(">") + 1)
 
 
 def _normalise_url(url: str) -> str:
@@ -104,7 +126,7 @@ def check_markdown(text: str, doc_path: str = "docs/doc.md") -> list[Finding]:
                 fence = None
             continue
 
-        prose = _CODE_SPAN.sub("", line)
+        prose = strip_code_spans(line)
         for am in _AUTOLINK.finditer(prose):
             rule = check_url(am.group(1), image=False, doc_path=doc_path)
             if rule:
@@ -113,9 +135,9 @@ def check_markdown(text: str, doc_path: str = "docs/doc.md") -> list[Finding]:
         if _DECL.search(prose):
             add("html-declaration", "HTML declaration, CDATA or processing instruction", n)
         # HTML comments are inert; drop them before looking for tags.
-        no_comments = re.sub(r"<!--.*?-->", "", prose)
+        no_comments = drop_comments(prose)
         reported: set[str] = set()
-        for tm in _TAG.finditer(no_comments):
+        for tm in _tags(no_comments):
             name = tm.group(2).lower()
             if name in reported:
                 continue  # <script> and </script> on one line are one finding
@@ -124,13 +146,13 @@ def check_markdown(text: str, doc_path: str = "docs/doc.md") -> list[Finding]:
                 add("html-tag", f"HTML tag <{name}> is not allowed", n)
             elif tm.group(3).strip(" /"):
                 add("html-attribute", f"attributes on <{name}> are not allowed", n)
-        for lm in _INLINE_LINK.finditer(prose):
-            is_image = lm.group(1) == "!"
-            rule = check_url(lm.group(2), image=is_image, doc_path=doc_path)
+        for _start, _end, bang, target in inline_links(prose):
+            is_image = bang == "!"
+            rule = check_url(target, image=is_image, doc_path=doc_path)
             if rule:
-                add(rule, f"{'image' if is_image else 'link'} to {lm.group(2)[:40]!r}", n)
-        for im in _REF_IMAGE.finditer(prose):
-            image_refs.add(im.group(1).strip().lower())
+                add(rule, f"{'image' if is_image else 'link'} to {target[:40]!r}", n)
+        for label in image_reference_labels(prose):
+            image_refs.add(label.strip().lower())
         dm = _REF_DEF.match(prose)
         if dm:
             ref_defs[dm.group(1).strip().lower()] = (dm.group(2), n)
