@@ -60,7 +60,8 @@ hashes), then `docugen-src tree`. Use the Read tool for file contents. Use `docu
 
 - A statement about the code gives `path:line`, from `docugen-src` output or from what you read, where it can be
   tied to specific lines. Some statements cannot be (how several files fit together, an inference, a summary of
-  a directory): write those without a line number and say what they rest on. Never say or imply that all the
+  a directory): write those without a line number and say what they rest on. When a statement names a file,
+  cite the file itself (`path:line`), not only the directory that holds it. Never say or imply that all the
   statements in the documents carry a citation.
 - If something cannot be determined from the source, say "not determined from the source".
 - When you speak about the documents themselves, in `docs/README.md` or anywhere else, say only what you did:
