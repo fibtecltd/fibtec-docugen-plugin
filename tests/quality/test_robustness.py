@@ -38,6 +38,16 @@ SLOW_BEFORE = {                       # each took several seconds at this size b
     "underscores": "_a " * 40000,
     "open calls": "f(" * 25000,
     "alternating backticks": "`a" * 30000,
+    # found 2026-12-03 while reviewing the surface slice: the validators' code-span pattern is cubic on a long run of backticks
+    # after prose (1,000 backticks took 17 s and 1,500 took 53 s in the whole scorer); a run alone on a line is a fence and was fast
+    "prose then a run of backticks": "x " + "`" * 5000,
+    "a long run of backticks": "x " + "`" * 200000,
+    "double backticks": "x " + "`` " * 30000,
+    "backtick runs of growing length": "x " + "".join("`" * k + "a " for k in range(1, 400)),
+    "backtick runs of shrinking length": "x " + "".join("`" * k + "a " for k in range(400, 0, -1)),
+    "a run of backticks in a heading": "# x " + "`" * 5000,
+    "a run of backticks in a table row": "| x | " + "`" * 5000 + " |",
+    "a run of backticks in a list item": "- item with a few words " + "`" * 5000,
 }
 LIMIT_SECONDS = 3.0
 
@@ -259,3 +269,82 @@ def test_more_classes_than_the_scan_keeps_make_the_surface_checks_not_measured_n
     comps = {c.id: c for c in report.result.components}            # type: ignore[attr-defined]
     assert seconds < LIMIT_SECONDS
     assert all(comps[cid].status == "not_measured" and comps[cid].value is None for cid in ("B1", "A4", "B2", "B3"))
+# ── the bounded code-span pattern reads what the validators' pattern reads ─────────────────────────────────
+from docugen.quality import links as _links_module  # noqa: E402
+from docugen.quality import mdparse as _mdparse_module  # noqa: E402
+from docugen.quality import planted as _planted_module  # noqa: E402
+from docugen.quality import tokens as _tokens_module  # noqa: E402
+from docugen.quality.codespan import CODE_SPAN, MAX_FENCE  # noqa: E402
+from docugen.verify.md_policy import _CODE_SPAN  # noqa: E402
+
+
+def _longest_run(text: str) -> int:
+    return max((len(m.group(0)) for m in re.finditer("`+", text)), default=0)
+
+
+def _spans(pattern: re.Pattern[str], text: str) -> list[tuple[int, int]]:
+    return [m.span() for m in pattern.finditer(text)]
+
+
+def test_the_bounded_code_span_equals_the_validators_on_random_strings() -> None:
+    rng = random.Random(20261203)
+    compared = 0
+    for _ in range(60000):
+        text = "".join(rng.choice("``a b\n") for _ in range(rng.randint(0, 40)))
+        if _longest_run(text) > MAX_FENCE:
+            continue
+        assert _spans(CODE_SPAN, text) == _spans(_CODE_SPAN, text), repr(text)
+        compared += 1
+    assert compared > 50000                       # the filter must not hollow the test out
+
+
+def test_the_bounded_code_span_equals_the_validators_on_runs_up_to_the_bound() -> None:
+    rng = random.Random(8)
+    for _ in range(20000):
+        parts = []
+        for _ in range(rng.randint(1, 6)):
+            parts.append("`" * rng.randint(1, MAX_FENCE))
+            parts.append(rng.choice(["a", "b c", " ", "`x", "\n", ""]))
+        text = "".join(parts)
+        if _longest_run(text) > MAX_FENCE:
+            continue
+        assert _spans(CODE_SPAN, text) == _spans(_CODE_SPAN, text), repr(text)
+
+
+def test_the_bounded_code_span_agrees_on_every_line_of_the_repository_markdown() -> None:
+    root = Path(__file__).resolve().parents[2]
+    lines = 0
+    for md in sorted(root.rglob("*.md")):
+        if ".git" in md.parts or ".venv" in md.parts or "node_modules" in md.parts:
+            continue
+        for line in md.read_text(errors="replace").splitlines():
+            if _longest_run(line) > MAX_FENCE or len(line) > 2000:
+                continue
+            assert _spans(CODE_SPAN, line) == _spans(_CODE_SPAN, line), (str(md), line[:80])
+            lines += 1
+    assert lines > 500
+
+
+def test_an_opening_run_longer_than_the_bound_is_not_one_opener() -> None:
+    """The one deliberate difference, stated in codespan.py and the README: a span fenced by 20 backticks is read by the
+    validators' pattern as one span and here only from the last MAX_FENCE of them."""
+    text = "`" * 20 + "x" + "`" * 20
+    assert _CODE_SPAN.search(text).span() == (0, len(text))          # type: ignore[union-attr]
+    ours = CODE_SPAN.search(text)
+    assert ours is not None and ours.span() != (0, len(text))
+
+
+def test_the_bound_is_eight() -> None:
+    assert MAX_FENCE == 8
+
+
+def test_the_code_span_pattern_is_linear_on_runs_and_mixtures() -> None:
+    for text in ("x " + "`" * 300000, "x " + "".join("`" * k + "a " for k in range(1, 600)), "x " + "``a" * 100000, "`a" * 150000):
+        start = time.monotonic()
+        list(CODE_SPAN.finditer(text))
+        assert time.monotonic() - start < 1.0, text[:12]
+
+
+@pytest.mark.parametrize("module", [_mdparse_module, _links_module, _tokens_module, _planted_module])
+def test_every_scorer_module_uses_the_bounded_pattern(module: object) -> None:
+    assert module._CODE_SPAN is CODE_SPAN          # type: ignore[attr-defined]

@@ -39,7 +39,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from urllib.parse import unquote
 
-from ..verify.md_policy import _CODE_SPAN, _SCHEME
+from ..verify.md_policy import _SCHEME
+from .codespan import CODE_SPAN as _CODE_SPAN
 from . import citations, diagrams, links
 from . import tokens as tk
 from .external_names import is_external
