@@ -160,7 +160,9 @@ SURFACE_SOURCE_HOSTILE = {
     "20,000 classes": {"c.py": "".join(f"class C{i}:\n    pass\n" for i in range(20_000))},
     "100,000 imported names": {f"i{n}.py": "".join(f"from x import n{n}_{i}\n" for i in range(33_000)) for n in range(3)},
     "one import of 100,000 names": {"i.py": "from x import " + ", ".join(f"n{i}" for i in range(100_000)) + "\n"},
-    "250,000 class definitions": {f"c{n}.py": "".join(f"class C{n}_{i}:\n    pass\n" for i in range(38_000)) for n in range(7)},
+    # 42,000 classes, enough for a scan that is slower than linear to show; the class cap is lowered to 30,000 where a test needs the cap
+    # crossed (it was 250,000 classes over the real 200,000: 2.3 s in the first container and 3.3 s in the next, no room under 3 s)
+    "42,000 class definitions": {f"c{n}.py": "".join(f"class C{n}_{i}:\n    pass\n" for i in range(6_000)) for n in range(7)},
     "deeply nested parentheses": {"a.py": "x = " + "(" * 100_000 + "1" + ")" * 100_000 + "\n"},
     "deeply nested lists": {"a.py": "x = " + "[" * 100_000 + "]" * 100_000 + "\n"},
     "deeply nested calls": {"a.py": "x = " + "f(" * 50_000 + ")" * 50_000 + "\n"},
@@ -265,9 +267,14 @@ def test_the_surface_checks_read_code_spans_with_a_linear_pattern(tmp_path: Path
     assert recall._spans("run `api` and ``a b`` and `` and `x") == ["api", "a b"]
 
 
-def test_more_classes_than_the_scan_keeps_make_the_surface_checks_not_measured_never_partial(tmp_path: Path) -> None:
-    """Over ``MAX_CLASSES`` (200,000) B3's own scan stops; the surface checks, which share the scan, are not measured too."""
-    seconds, report = _score_seconds(tmp_path, {"a.md": SURFACE_DOC}, SURFACE_SOURCE_HOSTILE["250,000 class definitions"])
+def test_more_classes_than_the_scan_keeps_make_the_surface_checks_not_measured_never_partial(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Over ``MAX_CLASSES`` (200,000 in the code, lowered to 30,000 here so that the test is cheap) B3's own scan stops; the surface
+    checks, which share the scan, are not measured too."""
+    from docugen.quality import surface as _surface
+
+    monkeypatch.setattr(_surface, "MAX_CLASSES", 30_000)
+    seconds, report = _score_seconds(tmp_path, {"a.md": SURFACE_DOC}, SURFACE_SOURCE_HOSTILE["42,000 class definitions"])
     comps = {c.id: c for c in report.result.components}            # type: ignore[attr-defined]
     assert seconds < LIMIT_SECONDS
     assert all(comps[cid].status == "not_measured" and comps[cid].value is None for cid in ("B1", "A4", "B2", "B3"))
