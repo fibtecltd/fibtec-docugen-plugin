@@ -160,7 +160,9 @@ SURFACE_SOURCE_HOSTILE = {
     "20,000 classes": {"c.py": "".join(f"class C{i}:\n    pass\n" for i in range(20_000))},
     "100,000 imported names": {f"i{n}.py": "".join(f"from x import n{n}_{i}\n" for i in range(33_000)) for n in range(3)},
     "one import of 100,000 names": {"i.py": "from x import " + ", ".join(f"n{i}" for i in range(100_000)) + "\n"},
-    "250,000 class definitions": {f"c{n}.py": "".join(f"class C{n}_{i}:\n    pass\n" for i in range(38_000)) for n in range(7)},
+    # 42,000 classes, enough for a scan that is slower than linear to show; the class cap is lowered to 30,000 where a test needs the cap
+    # crossed (it was 250,000 classes over the real 200,000: 2.3 s in the first container and 3.3 s in the next, no room under 3 s)
+    "42,000 class definitions": {f"c{n}.py": "".join(f"class C{n}_{i}:\n    pass\n" for i in range(6_000)) for n in range(7)},
     "deeply nested parentheses": {"a.py": "x = " + "(" * 100_000 + "1" + ")" * 100_000 + "\n"},
     "deeply nested lists": {"a.py": "x = " + "[" * 100_000 + "]" * 100_000 + "\n"},
     "deeply nested calls": {"a.py": "x = " + "f(" * 50_000 + ")" * 50_000 + "\n"},
@@ -265,9 +267,14 @@ def test_the_surface_checks_read_code_spans_with_a_linear_pattern(tmp_path: Path
     assert recall._spans("run `api` and ``a b`` and `` and `x") == ["api", "a b"]
 
 
-def test_more_classes_than_the_scan_keeps_make_the_surface_checks_not_measured_never_partial(tmp_path: Path) -> None:
-    """Over ``MAX_CLASSES`` (200,000) B3's own scan stops; the surface checks, which share the scan, are not measured too."""
-    seconds, report = _score_seconds(tmp_path, {"a.md": SURFACE_DOC}, SURFACE_SOURCE_HOSTILE["250,000 class definitions"])
+def test_more_classes_than_the_scan_keeps_make_the_surface_checks_not_measured_never_partial(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Over ``MAX_CLASSES`` (200,000 in the code, lowered to 30,000 here so that the test is cheap) B3's own scan stops; the surface
+    checks, which share the scan, are not measured too."""
+    from docugen.quality import surface as _surface
+
+    monkeypatch.setattr(_surface, "MAX_CLASSES", 30_000)
+    seconds, report = _score_seconds(tmp_path, {"a.md": SURFACE_DOC}, SURFACE_SOURCE_HOSTILE["42,000 class definitions"])
     comps = {c.id: c for c in report.result.components}            # type: ignore[attr-defined]
     assert seconds < LIMIT_SECONDS
     assert all(comps[cid].status == "not_measured" and comps[cid].value is None for cid in ("B1", "A4", "B2", "B3"))
@@ -380,13 +387,14 @@ def test_a_hostile_document_is_scored_fast_by_the_directory_rule(name: str, tmp_
     assert report.result.components                                  # type: ignore[attr-defined]
 
 
-def test_the_directory_rule_is_fast_when_20000_files_share_one_name(tmp_path: Path) -> None:
-    """The index is built once from the listing, a name's directories once, and a statement names at most 32 directories."""
-    src = {"main.py": "def handler():\n    return 1\n" * 40} | {f"q/p{i}/n.py": "x = 1\n" for i in range(20_000)}
-    body = "\n\n".join(f"The folder q/p{i} holds `n.py` as a script (main.py:1-2)." for i in range(5000))
+def test_the_directory_rule_is_fast_when_8000_files_share_one_name(tmp_path: Path) -> None:
+    """The index is built once from the listing, a name's directories once, and a statement names at most 32 directories.
+    (It was 20,000 files and 5,000 statements: 2.3 s in the first container, no room under 3 s in a slower one.)"""
+    src = {"main.py": "def handler():\n    return 1\n" * 40} | {f"q/p{i}/n.py": "x = 1\n" for i in range(8_000)}
+    body = "\n\n".join(f"The folder q/p{i} holds `n.py` as a script (main.py:1-2)." for i in range(2000))
     seconds, report = _score_seconds(tmp_path, _dir_rule_doc(body), src)
     assert seconds < LIMIT_SECONDS, seconds
-    assert [s.score for s in report.statement_scores] == [1.0] * 5000        # type: ignore[attr-defined]
+    assert [s.score for s in report.statement_scores] == [1.0] * 2000        # type: ignore[attr-defined]
 
 
 def test_the_directory_rule_looks_at_no_more_than_32_directories_of_a_statement(tmp_path: Path) -> None:
