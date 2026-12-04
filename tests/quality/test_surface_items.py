@@ -12,7 +12,7 @@ import pytest
 from docugen.quality import surface as S
 from docugen.quality.fs import Budget, list_tree
 from docugen.quality.surface import Items, Scan, norm_route_path
-from tests.quality.util import MACHINE_FACTOR, REPO, write_tree
+from tests.quality.util import REPO, write_tree
 
 FIXTURES = REPO / "tests" / "fixtures" / "repos"
 
@@ -447,7 +447,7 @@ def test_hostile_source_is_scanned_fast_and_never_raises(tmp_path: Path, name: s
     root = write_tree(tmp_path / "src", files)
     start = time.monotonic()
     scan_all(root)
-    assert time.monotonic() - start < 3.0 * MACHINE_FACTOR, name
+    assert time.monotonic() - start < 3.0, name
 
 
 def test_a_prefix_that_is_not_a_literal_is_remembered_as_unknown(tmp_path: Path) -> None:
