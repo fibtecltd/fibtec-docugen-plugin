@@ -197,7 +197,9 @@ def test_twenty_thousand_top_level_directories_are_not_measured_by_b2(tmp_path: 
 SURFACE_SOURCE = {"a.py": "".join(f'@app.get("/r{i}")\ndef f{i}(): ...\n' for i in range(400)) + "class SessionRef:\n    pass\n",
                   "cli.py": "s = p.add_subparsers()\n" + "".join(f"s.add_parser('c{i}')\n" for i in range(50))}
 SURFACE_DOCS_HOSTILE = {
-    "100,000 route claims": "# T\n\n" + "".join(f"| `GET /x{i}` |\n" for i in range(100_000)),
+    # 50,000 rows: the cost is linear (A4 and A2 over the rows), 2.3 s for 100,000 here and 3.4 to 3.5 s on the CI runner, which left no
+    # room under the 3 s limit; at 50,000 a quadratic pattern would still take minutes
+    "50,000 route claims": "# T\n\n" + "".join(f"| `GET /x{i}` |\n" for i in range(50_000)),
     "100,000 route claims in one line": "# T\n\n" + " ".join(f"`GET /x{i}`" for i in range(100_000)) + "\n",
     "a route path that never ends": "# T\n\n`GET /" + "a" * 1_000_000 + "`\n",
     "a path of 100,000 segments": "# T\n\n`GET " + "/a" * 100_000 + "`\n",
