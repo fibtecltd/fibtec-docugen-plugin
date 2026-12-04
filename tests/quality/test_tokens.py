@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from docugen.quality.tokens import (count_words, find_citations, fragments, identifier_tokens, named_by_citation,
-                                    strip_citations, support_level, support_tokens)
+from docugen.quality.tokens import (count_words, find_citations, fragments, identifier_tokens, is_file_name, named_by_citation,
+                                    path_runs, strip_citations, support_level, support_tokens)
 
 
 def cites(text: str) -> list[tuple[str, int, int]]:
@@ -169,6 +169,36 @@ def test_the_citation_itself_backs_the_name_of_the_file_it_cites() -> None:
 
 def test_a_path_matches_through_its_file_name() -> None:
     assert level("scripts/ops/start-session.sh", "run start-session.sh to", "") == 2
+
+
+# ── the directory rule's two helpers (A1b, DQ-0.3.1) ──────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("token, want", [
+    ("18-deploy-account-trail.sh", True), ("a.py", True), ("README.md", True), (".env.example", True), ("archive.tar.json", True),
+    ("Makefile", False), ("Dockerfile", False), (".gitignore", False), (".py", False),       # no extension, or no stem
+    ("scripts/deploy/a.sh", False), ("deploy/", False), ("./a.py", False),                    # a path is not a bare name
+    ("a.unknownext", False), ("a.", False), ("README", False), ("18-deploy-account-trail", False), ("", False),
+])
+def test_a_bare_file_name_has_a_stem_and_a_known_extension_and_no_slash(token: str, want: bool) -> None:
+    assert is_file_name(token) is want
+
+
+def test_path_runs_are_the_slash_bearing_runs_of_a_statement_in_order() -> None:
+    row = ("| `scripts/deploy/00-bootstrap.sh` to `18-deploy-account-trail.sh` | Numbered deploy steps | README.md:132-146, "
+           "scripts/deploy (directory listing) |")
+    assert list(path_runs(row)) == ["scripts/deploy/00-bootstrap.sh", "scripts/deploy"]
+    assert list(path_runs("see `service/` and ./a/b, then and/or in scripts/deploy.")) == ["service", "a/b", "and/or", "scripts/deploy"]
+    assert list(path_runs("`a/b` then `a/b/` then a/b again")) == ["a/b"]                  # distinct
+    assert list(path_runs("../up/there and /abs/olute and a plain word")) == ["../up/there"]  # a root-relative reading is the caller's
+
+
+def test_path_runs_do_not_read_citations_link_targets_or_urls() -> None:
+    text = "The code (app/main.py:1-2) is linked [here](docs/guide/) and at https://h.example/a/b and <https://h.example/c/d>."
+    assert list(path_runs(text)) == []
+
+
+def test_path_runs_are_lazy() -> None:
+    it = path_runs("a/b " * 50000)
+    assert next(it) == "a/b"
 
 
 # ── identifier tokens (A2) ───────────────────────────────────────────────────────────────────────────────────

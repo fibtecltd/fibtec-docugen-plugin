@@ -21,7 +21,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
-VERSION = "DQ-0.3.0"
+VERSION = "DQ-0.3.1"
 
 Z_90_ONE_SIDED = 1.2816
 MIN_PRECISION_N = 10          # below this a precision-type ratio is not_measured, never a number

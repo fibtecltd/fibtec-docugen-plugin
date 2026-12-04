@@ -13,7 +13,7 @@ Two kinds of token are extracted from the same prose:
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 from .codespan import CODE_SPAN as _CODE_SPAN  # the validator's code-span rule with its opening run bounded (codespan.py)
@@ -412,6 +412,37 @@ def support_level(token: str, window: str, texts: Sequence[str], cited: Sequence
     if named_by_citation(token, cited) or _find(token, window):
         return 2
     return 1 if any(_find(token, t) for t in texts) else 0
+
+
+# ── the directory rule of A1b (DQ-0.3.1) ─────────────────────────────────────────────────────────────────────
+def is_file_name(token: str) -> bool:
+    """A BARE file name with an extension (``18-deploy-account-trail.sh``, ``.env.example``): no ``/``, a non-empty
+    stem and an extension of ``EXTENSIONS``. A path (``scripts/deploy/a.sh``), a name without an extension (``Makefile``,
+    ``Dockerfile``) and a dotfile with no stem (``.gitignore``) are not: the rule is narrow on purpose."""
+    if "/" in token:
+        return False
+    stem, dot, ext = token.rpartition(".")
+    return bool(dot) and bool(stem) and ext.lower() in EXTENSIONS
+
+
+def path_runs(text: str) -> Iterator[str]:
+    """The distinct runs of path characters that carry a ``/`` in a statement, in order of appearance, one at a time: the places
+    the statement may be naming a directory (``scripts/deploy``, ``service/``, ``./a/b``; in a code span or not). Citations, link
+    targets and URLs are not read. A trailing ``/`` and trailing punctuation are dropped, a leading ``./`` too. Not looked up
+    here: whether a run IS a directory of the source is the caller's question. Uses ``_PATHLIKE``, the pattern ``support_tokens``
+    already runs over the same text, so it adds no new pattern to the hostile-input surface."""
+    seen: set[str] = set()
+    for m in _PATHLIKE.finditer(clean_markup(text)):
+        run = m.group(0)
+        if "/" not in run:
+            continue
+        p = run.rstrip(".,;:")
+        while p.startswith("./"):
+            p = p[2:]
+        p = p.rstrip("/")
+        if p and p not in seen:
+            seen.add(p)
+            yield p
 
 
 # ── identifier tokens (A2) ───────────────────────────────────────────────────────────────────────────────────

@@ -1,4 +1,4 @@
-"""Run every check of DQ-0.3.0 on a set of delivered documents and the source they describe.
+"""Run every check of DQ-0.3.1 on a set of delivered documents and the source they describe.
 
 Reads two directories; writes nothing; runs nothing it reads. Deterministic: the same two trees give the same
 ``Result`` (files are walked in sorted order, sets are only used for membership). The one reader of a clock is
@@ -110,7 +110,7 @@ def score(docs_dir: str, source_dir: str, *, weights: Mapping[str, float] | None
         not_measured(ALL_COMPONENTS, "budget_exceeded")
         return _finish(components, findings, stats, scores, weights, weights_custom)
 
-    files = citations.SourceFiles(source)
+    files = citations.SourceFiles(source, exclude=inside)      # the documents inside the source are not source
     stmts: list[citations.Statement] = []
     stmts_ok = False
     try:
