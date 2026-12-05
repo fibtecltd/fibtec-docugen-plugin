@@ -187,7 +187,8 @@ def test_a_delivery_gives_facts_and_never_the_download_link(stand_in, api_key):
     # the link, any part of it, and the word of its signature are nowhere the model can see
     for forbidden in (link, fake.SIGNATURE, "X-Amz", "stand-in-s3", ".zip?", "http://", "https://"):
         assert_absent(forbidden, reply=reply.dump, stderr=session.stderr)
-    assert stand_in.requests == [f"GET /v1/sessions/{fake.DELIVERED}/delivery"]  # never followed
+    # read from the session itself: the delivery route (and so the link) is never asked for
+    assert stand_in.requests == [f"GET /v1/sessions/{fake.DELIVERED}"]
 
 
 def test_a_delivery_of_a_session_that_is_not_finished_says_it_has_no_result(stand_in, api_key):
@@ -234,7 +235,7 @@ def test_a_missing_key_is_a_clear_reply_and_the_server_still_lists_its_tools(sta
     assert session.only.is_error
     assert "No DocuGen API key is set" in session.only.text
     assert "https://fibtec.co.uk/#contact" in session.only.text
-    assert "read and delivery" in session.only.text
+    assert "scope read only" in session.only.text
     assert stand_in.requests == []
 
 
@@ -288,14 +289,28 @@ def test_a_key_that_docugen_refuses_gives_one_sentence_naming_the_scopes(stand_i
     assert "(read)" in reply.text and "does not say which" in reply.text
 
 
-def test_a_key_without_the_delivery_scope_can_read_but_not_fetch_a_delivery(stand_in, api_key):
-    stand_in.scopes = frozenset({"read"})
+def test_a_read_only_key_is_enough_for_all_three_tools(stand_in, api_key):
+    assert stand_in.scopes == frozenset({"read"})
+    calls = [
+        ("docugen_billing", {}),
+        ("docugen_status", {}),
+        ("docugen_delivery", {"session_id": fake.DELIVERED}),
+    ]
 
-    billing = call(stand_in, api_key, "docugen_billing")
-    delivery = call(stand_in, api_key, "docugen_delivery", {"session_id": fake.DELIVERED})
+    session = run(calls, key=api_key, base_url=stand_in.url)
 
-    assert not billing.is_error
-    assert delivery.is_error and "(delivery)" in delivery.text
+    assert [reply.is_error for reply in session.replies] == [False, False, False]
+    assert not any("/delivery" in request for request in stand_in.requests)
+
+
+def test_a_key_that_may_download_is_never_used_to_download(stand_in, api_key):
+    stand_in.scopes = frozenset({"read", "delivery"})  # a person gave it more than it needs
+
+    reply = call(stand_in, api_key, "docugen_delivery", {"session_id": fake.DELIVERED})
+
+    assert not reply.is_error and "14 documents" in reply.text
+    assert not any("/delivery" in request for request in stand_in.requests)
+    assert fake.SIGNATURE not in reply.text and "https://" not in reply.text
 
 
 # ── hostile and broken answers ─────────────────────────────────────────────────────────────────

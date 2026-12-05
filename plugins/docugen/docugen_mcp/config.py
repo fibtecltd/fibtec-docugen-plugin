@@ -37,8 +37,8 @@ CONTACT = "https://fibtec.co.uk/#contact"
 MISSING_KEY = (
     "No DocuGen API key is set. Open the DocuGen plugin's settings and enter one (it starts "
     "with dgk_). An organisation owner makes it on the API keys page of the DocuGen portal "
-    f"({PORTAL}) with the scopes read and delivery, which cannot spend credit. Access to "
-    f"DocuGen is by request during the pilot: {CONTACT}"
+    f"({PORTAL}) with the scope read only, which cannot spend credit or download anything. "
+    f"Access to DocuGen is by request during the pilot: {CONTACT}"
 )
 BAD_KEY = (
     "The DocuGen API key that is set is not a DocuGen key (a DocuGen key starts with dgk_ and "

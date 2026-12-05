@@ -120,7 +120,7 @@ class Seen:
 @dataclass
 class StandIn:
     key: str
-    scopes: frozenset[str] = frozenset({"read", "delivery"})
+    scopes: frozenset[str] = frozenset({"read"})  # all that the three tools need
     pricing: bool = True
     gate: bool = False  # 403 `pilot` on every route, after the key is accepted
     forced: tuple[int, Any] | None = None  # (status, body) for every route, after the key

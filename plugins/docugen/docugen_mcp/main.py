@@ -95,9 +95,9 @@ def tool_list() -> list[types.Tool]:
             description=(
                 "Shows the facts of a finished DocuGen session's delivery: status, how many "
                 "documents and PDFs, the size of the result, whether it is complete and when "
-                "it expires. It never returns the download link or any content: the files are "
-                "fetched in the DocuGen portal or with `docugen fetch`. Needs a key with the "
-                "delivery scope. Read-only and free."
+                "it expires. It never asks for or returns a download link or any content: the "
+                "files are fetched in the DocuGen portal or with `docugen fetch`. Needs a key "
+                "with the read scope. Read-only and free."
             ),
             input_schema={
                 "type": "object",

@@ -19,7 +19,7 @@ is not for you.
 |---|---|---|
 | `docugen_billing` | The organisation's credit balance and whether pricing is on. Use it first: it shows that the key works. | `read` |
 | `docugen_status` | One session's status and facts (give its id), or the ten newest sessions. | `read` |
-| `docugen_delivery` | The facts of a finished session's delivery: status, documents and PDFs delivered, size, whether it is complete, when it expires. **Never the download link.** | `delivery` |
+| `docugen_delivery` | The facts of a finished session's delivery: status, documents and PDFs delivered, size, whether it is complete, when it expires. **Never the download link** (it is read from the session, so the key needs no more than `read`). | `read` |
 
 Results are short text of facts: ids, statuses, counts, sizes, dates and prices. Never document
 content, and never a message from DocuGen's servers: every failure is one fixed sentence.
@@ -53,8 +53,8 @@ argument and none returns it.
 ## Your key
 
 An owner of your organisation makes it on the **API keys page** of the DocuGen portal
-(<https://docugen.fibtec.co.uk>). The portal shows it once. Give it **the scopes `read` and
-`delivery` and no other**: neither can spend credit, so a leaked key can read facts and nothing
+(<https://docugen.fibtec.co.uk>). The portal shows it once. Give it **the scope `read` and no other**: it
+cannot spend credit and it cannot download a document, so a leaked key can read facts and nothing
 more. It looks like `dgk_<id>_<secret>`. Revoke it on the same page whenever you like; a revoked key
 is refused on its next call.
 
@@ -72,7 +72,7 @@ Ask in plain words. For example:
 |---|---|
 | "DocuGen is in pilot: access is by request." | Your organisation is not enabled yet. Ask at <https://fibtec.co.uk/#contact>. Nothing is wrong with the plugin. |
 | "No DocuGen API key is set." | Enter the key in the plugin's settings. |
-| "DocuGen refused the API key." | DocuGen gives one answer for every cause: unknown, revoked or expired key, a scope the tool needs (`read` for credit and status, `delivery` for delivery), or too many calls. Check the key on the portal's API keys page. |
+| "DocuGen refused the API key." | DocuGen gives one answer for every cause: unknown, revoked or expired key, the scope `read` that every tool needs, or too many calls. Check the key on the portal's API keys page. |
 | "Pricing is not on for this organisation yet." | Normal in the pilot: there is no credit to show. |
 | "DocuGen has no such session…" | The id is wrong, belongs to someone else, or its result has expired (results are kept for seven days). |
 | "DocuGen could not be reached." | A network failure on your side. |

@@ -91,37 +91,40 @@ def test_an_error_with_a_5xx_status_is_the_servers_and_any_other_is_not_understo
 def test_not_found_is_no_pricing_for_credit_and_an_error_for_a_session(monkeypatch, settings):
     monkeypatch.setattr(Client, "billing", raising(DocuGenNotFoundError("m")))
     monkeypatch.setattr(Client, "get_session", raising(DocuGenNotFoundError("m")))
-    monkeypatch.setattr(Client, "get_delivery", raising(DocuGenNotFoundError("m")))
 
     assert tools.billing(settings).is_error is False
     assert tools.status(settings, fake.UNKNOWN).is_error is True
     assert tools.delivery(settings, fake.UNKNOWN).is_error is True
 
 
-def test_a_delivery_that_is_not_ready_has_its_own_sentence(monkeypatch, settings):
-    monkeypatch.setattr(Client, "get_delivery", raising(DocuGenConflictError("m")))
+@pytest.mark.parametrize("status", ["created", "running", "failed", "expired", "deleted"])
+def test_a_session_without_a_result_has_its_own_sentence(stand_in, api_key, status):
+    stand_in.forced = (200, {"session_id": fake.RUNNING, "status": status})
+    settings = Settings(api_key=api_key, base_url=stand_in.url)
 
     reply = tools.delivery(settings, fake.RUNNING)
 
     assert reply.text == tools.NO_RESULT and reply.is_error
 
 
-def test_the_auth_sentence_names_the_scope_the_tool_needs(monkeypatch, settings):
-    monkeypatch.setattr(Client, "billing", raising(DocuGenAuthError("m")))
-    monkeypatch.setattr(Client, "get_delivery", raising(DocuGenAuthError("m")))
-
-    assert "(read)" in tools.billing(settings).text
-    assert "(delivery)" in tools.delivery(settings, fake.DELIVERED).text
-
-
-def test_a_delivery_answer_without_the_link_it_should_have_is_not_understood(stand_in, api_key):
-    # docugen-client refuses such an answer itself; the server must not turn that into a result.
-    stand_in.forced = (200, {"session_id": fake.DELIVERED, "status": "delivered"})
+@pytest.mark.parametrize("status", ["done", "", None, 7, ["delivered"], {"x": 1}])
+def test_a_status_that_is_not_in_the_contract_is_not_understood_and_not_shown(
+    stand_in, api_key, status
+):
+    stand_in.forced = (200, {"session_id": fake.RUNNING, "status": status, "documents": 14})
     settings = Settings(api_key=api_key, base_url=stand_in.url)
 
-    reply = tools.delivery(settings, fake.DELIVERED)
+    reply = tools.delivery(settings, fake.RUNNING)
 
-    assert reply.text == tools.NOT_UNDERSTOOD
+    assert reply.text == tools.NOT_UNDERSTOOD and reply.is_error
+
+
+def test_the_auth_sentence_names_the_one_scope_every_tool_needs(monkeypatch, settings):
+    monkeypatch.setattr(Client, "billing", raising(DocuGenAuthError("m")))
+    monkeypatch.setattr(Client, "get_session", raising(DocuGenAuthError("m")))
+
+    assert "(read)" in tools.billing(settings).text
+    assert "(read)" in tools.delivery(settings, fake.DELIVERED).text
 
 
 def test_the_tools_work_in_this_process_too(stand_in, api_key):

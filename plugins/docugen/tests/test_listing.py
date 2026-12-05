@@ -105,7 +105,7 @@ def test_the_key_reaches_the_server_only_through_a_sensitive_user_option():
 
     assert option["type"] == "string"
     assert option["sensitive"] is True and option["required"] is True
-    assert "read and delivery" in option["description"]
+    assert "scope read only" in option["description"]
     assert "API keys page" in option["description"]
     assert MANIFEST["mcpServers"]["docugen"]["env"] == {
         "DOCUGEN_API_KEY": "${user_config.docugen_api_key}"
@@ -211,7 +211,7 @@ def test_the_package_never_prints_logs_writes_a_file_or_starts_a_process(path):
     assert "sys.stdout" not in text and "sys.stderr" not in text
 
 
-def test_the_only_calls_the_tools_make_to_the_client_are_four_reads():
+def test_the_only_calls_the_tools_make_to_the_client_are_three_reads():
     tree = ast.parse((PLUGIN / "docugen_mcp" / "tools.py").read_text(encoding="utf-8"))
     on_client = {
         node.func.attr
@@ -222,7 +222,8 @@ def test_the_only_calls_the_tools_make_to_the_client_are_four_reads():
         and node.func.value.id == "client"
     }
 
-    assert on_client == {"billing", "get_session", "list_sessions", "get_delivery"}
+    # never get_delivery: that route needs the delivery scope, which can download the result
+    assert on_client == {"billing", "get_session", "list_sessions"}
 
 
 def test_the_download_object_is_never_read_by_the_renderer():

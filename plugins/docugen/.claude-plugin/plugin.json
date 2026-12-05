@@ -20,7 +20,7 @@
     "docugen_api_key": {
       "type": "string",
       "title": "DocuGen API key",
-      "description": "Required. A DocuGen API key (it starts with dgk_). Access to DocuGen is by request during the pilot: https://fibtec.co.uk/#contact. An organisation owner makes the key on the API keys page of the DocuGen portal (https://docugen.fibtec.co.uk) with the scopes read and delivery only: neither can spend credit. The portal shows the key once.",
+      "description": "Required. A DocuGen API key (it starts with dgk_). Access to DocuGen is by request during the pilot: https://fibtec.co.uk/#contact. An organisation owner makes the key on the API keys page of the DocuGen portal (https://docugen.fibtec.co.uk) with the scope read only: it cannot spend credit or download anything. The portal shows the key once.",
       "sensitive": true,
       "required": true
     }

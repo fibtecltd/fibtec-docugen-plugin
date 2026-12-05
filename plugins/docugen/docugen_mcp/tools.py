@@ -10,6 +10,12 @@ Reasoning:
   sentence below, chosen by the exception's type. What `str(exc)` says is never read: the words
   of a server (or of a library's error) can repeat a header, an address or text an attacker
   chose, and the model would take them as its own context.
+- **A delivery is read from the session, never from the delivery route.** The contract's session
+  answer already carries the facts of a finished delivery (documents, PDFs, bytes, complete,
+  expiry) under the `read` scope. `get_delivery` would add only a bearer download link, which
+  this plugin never shows, and would need a key with the `delivery` scope, which can download the
+  result. So no tool calls it: the key the person makes needs `read` only and cannot fetch a
+  document (the owner's choice, S1 B, 2026-12-05; tests/test_listing.py pins the calls).
 - **The gate is an expected answer, not a failure.** DocuGen is in pilot: an organisation that is
   not enabled is answered 403 `pilot` or `not_provisioned` (`DocuGenGateError`). That comes back
   as ordinary text with the request-access link, not as an error result, because it is the
@@ -60,7 +66,7 @@ NO_RESULT = (
 )
 REFUSED = (
     "DocuGen refused the API key. It may be unknown, revoked or expired, lack the scope this "
-    "tool needs ({scope}), or be over its allowance; DocuGen does not say which. Check the key "
+    "tool needs (read), or be over its allowance; DocuGen does not say which. Check the key "
     "in the DocuGen plugin's settings and on the portal's API keys page."
 )
 RATE_LIMITED = "DocuGen is limiting this key's calls (or is busy). Wait a minute and try again."
@@ -86,11 +92,9 @@ class Reply:
 
 def _run(
     settings: Settings,
-    read: Callable[[Client], str],
+    read: Callable[[Client], str | Reply],
     *,
-    scope: str,
     not_found: Reply,
-    conflict: str = REJECTED,
 ) -> Reply:
     """Run one read with a client made for it, and turn any outcome into a Reply."""
     problem = settings.problem()
@@ -102,16 +106,15 @@ def _run(
             base_url=settings.base_url,
             timeout=REQUEST_TIMEOUT_SECONDS,
         ) as client:
-            return Reply(read(client))
+            answer = read(client)
+            return answer if isinstance(answer, Reply) else Reply(answer)
     except DocuGenGateError:
         return Reply(GATE)
     except DocuGenAuthError:
-        return Reply(REFUSED.format(scope=scope), is_error=True)
+        return Reply(REFUSED, is_error=True)
     except DocuGenNotFoundError:
         return not_found
-    except DocuGenConflictError:
-        return Reply(conflict, is_error=True)
-    except DocuGenValidationError:
+    except (DocuGenConflictError, DocuGenValidationError):
         return Reply(REJECTED, is_error=True)
     except DocuGenRateLimitError:
         return Reply(RATE_LIMITED, is_error=True)
@@ -134,7 +137,7 @@ def billing(settings: Settings) -> Reply:
     def read(client: Client) -> str:
         return render.render_billing(client.billing())
 
-    return _run(settings, read, scope="read", not_found=Reply(NO_PRICING))
+    return _run(settings, read, not_found=Reply(NO_PRICING))
 
 
 def status(settings: Settings, session_id: str | None) -> Reply:
@@ -145,20 +148,22 @@ def status(settings: Settings, session_id: str | None) -> Reply:
             return render.render_session(client.get_session(session_id))
         return render.render_session_list(client.list_sessions(limit=SESSIONS_SHOWN))
 
-    return _run(settings, read, scope="read", not_found=Reply(NO_SESSION, is_error=True))
+    return _run(settings, read, not_found=Reply(NO_SESSION, is_error=True))
 
 
 def delivery(settings: Settings, session_id: str) -> Reply:
-    """The facts of a finished session's delivery, never its download link (`delivery` scope)."""
+    """The facts of a finished session's delivery (`read` scope), read from the session itself.
 
-    def read(client: Client) -> str:
-        body: dict[str, Any] = client.get_delivery(session_id)
-        return render.render_delivery(body, session_id)
+    Never the delivery route and never a download link: see the module's reasoning.
+    """
 
-    return _run(
-        settings,
-        read,
-        scope="delivery",
-        not_found=Reply(NO_SESSION, is_error=True),
-        conflict=NO_RESULT,
-    )
+    def read(client: Client) -> str | Reply:
+        body: dict[str, Any] = client.get_session(session_id)
+        status = body.get("status")
+        if isinstance(status, str) and status in render.RESULT_STATUSES:
+            return render.render_delivery(body, session_id)
+        if isinstance(status, str) and status in render.STATUSES:
+            return Reply(NO_RESULT, is_error=True)
+        return Reply(NOT_UNDERSTOOD, is_error=True)
+
+    return _run(settings, read, not_found=Reply(NO_SESSION, is_error=True))

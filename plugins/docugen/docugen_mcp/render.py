@@ -7,10 +7,11 @@ Reasoning:
   counted, never passed through. A field this module does not name is never read. So nothing a
   server (or, through a field such as a message, a repository) put in an answer reaches the
   model as text it could mistake for an instruction.
-- **The download link is never read.** `render_delivery` takes a delivery body and does not look
-  at `download`: the link is a bearer credential for its few minutes, and a model that held it
-  could print it, put it in a file or fetch it. The files are fetched in the portal or with
-  `docugen fetch`, which writes them to a directory the person names.
+- **The download link is never read, and never asked for.** `render_delivery` takes a session
+  body and does not look at `download` (the session answer has none; a hostile one might): the
+  link is a bearer credential for its few minutes, and a model that held it could print it, put
+  it in a file or fetch it. The files are fetched in the portal or with `docugen fetch`, which
+  writes them to a directory the person names.
 - The contract's delivery answer has counts and sizes, no file names, so none are shown.
 - Everything here is a pure function of a dict: no network, no clock, no state.
 """
@@ -41,6 +42,7 @@ STATUSES = frozenset(
         "deleted",
     }
 )
+RESULT_STATUSES = frozenset({"delivered", "delivered_partial"})
 PDF_MODES = frozenset({"none", "each", "combined", "both"})
 FAILURES = frozenset(
     {
@@ -225,9 +227,9 @@ def render_delivery(body: dict[str, Any], session_id: str) -> str:
     """
     facts = [_heading(body), *_session_facts(body)]
     facts.append(
-        "The download link is not returned by this tool: it is a bearer credential. Fetch the "
-        "files in the DocuGen portal, or with `docugen fetch --session "
-        f"{session_id} --out-dir <directory>` from the docugen-client package. DocuGen's answer "
-        "gives counts and sizes, not file names."
+        "The files are not returned by this tool. Fetch them in the DocuGen portal, or with "
+        f"`docugen fetch --session {session_id} --out-dir <directory>` from the docugen-client "
+        "package (that needs a key with the delivery scope). DocuGen's answer gives counts and "
+        "sizes, not file names."
     )
     return "\n".join(facts)
