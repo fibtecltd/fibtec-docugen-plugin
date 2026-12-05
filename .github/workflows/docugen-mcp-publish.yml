@@ -1,0 +1,97 @@
+name: docugen-mcp publish
+
+# Triggered by pushing a tag like docugen-mcp-v0.1.0 -- its own tag scheme, as pyvar-mcp's is: this
+# package's version is independent of docugen-client's and of the DocuGen service's.
+#
+# WHY THIS EXISTS: plugins/docugen/.claude-plugin/plugin.json launches the server with
+# `uvx docugen-mcp==X`, which downloads it from PyPI on first use. Until this workflow has run once,
+# that name does not exist on PyPI and the plugin cannot start for anyone.
+#
+# A RELEASE NEEDS docugen-client 0.1.x ON PYPI (0.1.0 was published on 2026-12-05): docugen-mcp
+# depends on docugen-client>=0.1.0,<0.2. A docugen-mcp published without it could not be installed,
+# and PyPI never allows a version to be uploaded again, so the first step below refuses to go on
+# while it is missing.
+#
+# ONE-TIME MANUAL BOOTSTRAP REQUIRED (the owner's, as for pyvar-mcp and docugen-client): create the
+# "docugen-mcp" project on PyPI with Trusted Publishing for this exact repository, workflow and
+# environment (fibtecltd/fibtec-docugen-plugin, docugen-mcp-publish.yml, "pypi") BEFORE the first tag
+# push -- or use PyPI's "pending publisher" flow so this workflow can create the project on first
+# publish. No API token is stored anywhere: OIDC trusted publishing needs none.
+#
+# The first release is docugen-mcp-v0.1.0 (the version in plugins/docugen/pyproject.toml).
+
+on:
+  push:
+    tags:
+      - "docugen-mcp-v*"
+
+jobs:
+  build-and-publish:
+    name: Build and publish to PyPI
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write # required for PyPI Trusted Publishing (OIDC) -- no API token needed
+      contents: read # required by actions/checkout -- declaring `permissions:` at all zeroes every
+      # unlisted scope, so without this the default GITHUB_TOKEN could not read the repository
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Tag must match the package version
+        # A mismatched tag would publish a version nobody asked for (PyPI never allows re-uploading
+        # a version), so fail before building anything. The plugin manifest must agree too: its
+        # launcher pins the exact version (`uvx docugen-mcp==X`, which the plugin directory
+        # requires), so a release that bumps pyproject.toml but not plugin.json would ship a plugin
+        # that starts the previous version.
+        run: |
+          python3 - <<'PY'
+          import json, os, tomllib
+          with open("plugins/docugen/pyproject.toml", "rb") as fh:
+              version = tomllib.load(fh)["project"]["version"]
+          tag = os.environ["GITHUB_REF_NAME"].removeprefix("docugen-mcp-v")
+          assert tag == version, f"tag {tag!r} != pyproject version {version!r}"
+          with open("plugins/docugen/.claude-plugin/plugin.json") as fh:
+              manifest = json.load(fh)
+          assert manifest["version"] == version, (
+              f"plugin.json version {manifest['version']!r} != {version!r}"
+          )
+          args = manifest["mcpServers"]["docugen"]["args"]
+          assert args == [f"docugen-mcp=={version}"], f"plugin.json launcher args {args!r}"
+          PY
+
+      - name: docugen-client that this release needs must be on PyPI
+        # The range is the one in pyproject.toml. `pip download` applies PyPI's own rules (yanked
+        # and pre-releases are not taken), and --no-deps keeps it to this one name.
+        run: |
+          python3 - <<'PY'
+          import subprocess, sys, tomllib
+          with open("plugins/docugen/pyproject.toml", "rb") as fh:
+              dependencies = tomllib.load(fh)["project"]["dependencies"]
+          (needed,) = [d for d in dependencies if d.startswith("docugen-client")]
+          done = subprocess.run(
+              [sys.executable, "-m", "pip", "download", "--no-deps", "--dest", "dl", needed],
+              capture_output=True, text=True,
+          )
+          if done.returncode != 0:
+              sys.exit(
+                  f"{needed!r} could not be downloaded from PyPI: it is not released yet (docugen-mcp "
+                  "would not be installable; release docugen-client first) or PyPI is unreachable."
+              )
+          PY
+
+      - name: Build
+        working-directory: plugins/docugen
+        run: |
+          pip install build
+          python3 -m build
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1
+        with:
+          packages-dir: plugins/docugen/dist

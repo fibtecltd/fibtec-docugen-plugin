@@ -9,13 +9,40 @@ commit, with no credentials.
 
 ## What is in it
 
+Two plugins, for two audiences. **Only the first is for customers and only the first is in the marketplace.**
+
+| Path | For | Listed in `.claude-plugin/marketplace.json` |
+|---|---|---|
+| `plugins/docugen/` | **customers**: the `docugen` plugin for Claude Code, a read-only MCP server (`docugen-mcp`, the Python package `docugen_mcp/`) over DocuGen's key API, with its manifest, icon, README and tests | yes, the only entry |
+| `plugins/docugen-box/` | **the box**: the plugin the documenting agent runs under inside DocuGen's sandbox | no, and a test holds it so; loaded with `--plugin-dir` by the box image, never installed |
+
 | Path | What it is |
 |---|---|
 | `plugins/docugen-box/` | the Claude Code plugin the agent runs under inside the DocuGen box (a sealed container, one per documentation session; source read-only, no inbound connections, outbound HTTPS only): the session contract, the verify skill and `docugen-src` |
 | `docugen/verify/` | the validators, standard library only: they decide what may enter DocuGen (uploaded archives, secrets) and what may leave it (Markdown, SVG, diagram sources, PDFs, the output tree and its provenance manifest). The same code runs in the box, in the delivery step and in CI |
 | `docugen/box/` | what runs around the agent in the box: the status vocabulary, the supervisor that lets nothing but status lines out of a session, the transfer of source in and output out, the provenance manifest, and the printing of PDFs |
 | `docugen/quality/` | the documentation-quality scorer (DQ), standard library only and offline: grounding and coverage checks of delivered documents against their source. Provisional, not wired into delivery, shown to nobody |
-| `tests/` | the tests of all four, with hostile inputs built in code rather than committed |
+| `tests/` | the tests of all four, with hostile inputs built in code rather than committed (the customer plugin's own tests are in `plugins/docugen/tests/`) |
+
+### The customer plugin: `plugins/docugen`
+
+`docugen` is what a customer installs from the marketplace (`/plugin marketplace add fibtecltd/fibtec-docugen-plugin`, then
+`/plugin install docugen@fibtec-docugen`). It is a stdio MCP server, `docugen-mcp`, published to PyPI and started by the plugin
+with `uvx docugen-mcp==X`; its key arrives only through a sensitive `userConfig` option, as the environment variable
+`DOCUGEN_API_KEY`. **The first listing is read only: three tools** (`docugen_billing`, `docugen_status`, `docugen_delivery`), which
+return facts and never a message from a server or the download link. Its own README, `plugins/docugen/README.md`, says what it
+runs, sends and stores. It depends on `docugen-client` (`>=0.1.0,<0.2`, on PyPI since 2026-12-05), which pip resolves with the rest.
+
+**It shares nothing with the box.** The box image takes exactly two paths of this repository, pinned by commit: `plugins/docugen-box`
+and `docugen/` (`plugins-closed.lock` and `docugen/libs.lock` in `claude-docker-ecs`, read 2026-12-04). Nothing under
+`plugins/docugen/` or `.claude-plugin/` is on those paths, and the marketplace lists `docugen` only (a test in
+`plugins/docugen/tests/` holds that).
+
+```bash
+pip install pytest ruff && pip install -e plugins/docugen    # pulls mcp, anyio, httpx and docugen-client from PyPI
+python -m pytest plugins/docugen/tests          # the real server over stdio against a stand-in key API
+claude plugin validate plugins/docugen --strict && claude plugin validate . --strict
+```
 
 ### The plugin: `plugins/docugen-box`
 
@@ -586,6 +613,11 @@ python3 -m pytest tests/quality/test_planted.py tests/quality/test_bench.py
 python3 -m venv .venv && .venv/bin/pip install pytest && .venv/bin/python -m pytest
 claude plugin validate plugins/docugen-box --strict      # Claude Code 2.1.294, as in CI
 ```
+
+The customer plugin's tests are a separate run with their own configuration (`plugins/docugen/pyproject.toml`), because they
+need the `mcp` SDK, `httpx` and `docugen-client`, which the validators' tests do not: see "The customer plugin" above. CI runs both in
+the `test` job, and `claude plugin validate --strict` on the listing (the marketplace and `plugins/docugen`) in the `listing` job,
+with Claude Code unpinned: the box plugin's job stays pinned to the box's version.
 
 Hostile inputs are built in the tests: archives (zip slip, symlinks, bombs, ...), SVG, Markdown, diagram sources.
 Secret-shaped strings are generated at run time (`tests/helpers.py`) so no token-looking literal is ever in the

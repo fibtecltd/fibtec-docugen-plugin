@@ -1,0 +1,39 @@
+{
+  "name": "docugen",
+  "displayName": "Document Generator",
+  "version": "0.1.0",
+  "description": "Check your DocuGen credit and the status and delivery facts of your documentation sessions from Claude Code. Read-only: it cannot upload, start, spend or download. DocuGen is in pilot: access is by request.",
+  "author": {
+    "name": "Fibtec Limited",
+    "url": "https://docugen.fibtec.co.uk"
+  },
+  "homepage": "https://docugen.fibtec.co.uk",
+  "repository": "https://github.com/fibtecltd/fibtec-docugen-plugin",
+  "license": "Apache-2.0",
+  "keywords": ["documentation", "docugen", "mcp"],
+  "icon": "./.claude-plugin/icon.png",
+  "documentationUrl": "https://docugen.fibtec.co.uk/api-docs.html",
+  "supportUrl": "https://github.com/fibtecltd/fibtec-docugen-plugin/issues",
+  "privacyPolicyUrl": "https://docugen.fibtec.co.uk/privacy.html",
+  "termsOfServiceUrl": "https://docugen.fibtec.co.uk/terms.html",
+  "userConfig": {
+    "docugen_api_key": {
+      "type": "string",
+      "title": "DocuGen API key",
+      "description": "Required. A DocuGen API key (it starts with dgk_). Access to DocuGen is by request during the pilot: https://fibtec.co.uk/#contact. An organisation owner makes the key on the API keys page of the DocuGen portal (https://docugen.fibtec.co.uk) with the scope read only: it cannot spend credit or download anything. The portal shows the key once.",
+      "sensitive": true,
+      "required": true
+    }
+  },
+  "mcpServers": {
+    "docugen": {
+      "command": "uvx",
+      "args": [
+        "docugen-mcp==0.1.0"
+      ],
+      "env": {
+        "DOCUGEN_API_KEY": "${user_config.docugen_api_key}"
+      }
+    }
+  }
+}

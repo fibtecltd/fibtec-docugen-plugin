@@ -1,0 +1,64 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "docugen-mcp"
+version = "0.1.0"
+description = "Read-only MCP server for Fibtec's DocuGen: credit, session status and delivery facts as Claude Code tools"
+readme = "README.md"
+# PEP 639, as docugen-client does (setuptools >= 77).
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Fibtec Limited" }]
+requires-python = ">=3.11"
+# mcp is the protocol; docugen-client is the one thing that talks to DocuGen's key API (this
+# server never builds a request of its own); httpx is named because the server catches its
+# network errors (docugen-client has it as its own dependency).
+#
+# docugen-client 0.1.0 has been on PyPI since 2026-12-05; a release of this package needs a
+# matching one there (the publish workflow checks).
+dependencies = [
+    "mcp>=2.1.0,<3",
+    "anyio>=4.0",
+    "httpx>=0.27.0",
+    "docugen-client>=0.1.0,<0.2",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
+
+[project.urls]
+Homepage = "https://docugen.fibtec.co.uk"
+Repository = "https://github.com/fibtecltd/fibtec-docugen-plugin"
+"Bug Tracker" = "https://github.com/fibtecltd/fibtec-docugen-plugin/issues"
+
+[project.scripts]
+docugen-mcp = "docugen_mcp.main:main"
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "ruff>=0.15.0"]
+
+[tool.setuptools.packages.find]
+include = ["docugen_mcp*"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["docugen_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# The source tree, so that the tests run the code in front of them whether or not it is installed.
+pythonpath = ["."]
+addopts = "-q"
+# tests/ has no __init__.py on purpose: the repository root has a `tests` package of its own (the
+# validators'), and a second one of that name would shadow it if both were ever collected together.
+# The tests import each other by plain module name (harness, stand_in_key_api).
