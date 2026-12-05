@@ -99,9 +99,8 @@ with no user name, password, query or fragment. The plugin never sets it.
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
-pip install --no-deps "docugen-client @ git+https://github.com/fibtecltd/fibtec-docugen@main#subdirectory=docugen-client"
-pip install "mcp>=2.1.0,<3" "anyio>=4.0" "httpx>=0.27.0" "pytest>=8" ruff
-pip install --no-deps -e .
+pip install "pytest>=8" ruff
+pip install -e .        # pulls mcp, anyio, httpx and docugen-client from PyPI
 pytest tests            # the real server over stdio, against a stand-in key API
 ruff check .
 ```
@@ -116,12 +115,11 @@ together: `version` in `pyproject.toml`, `version` in `.claude-plugin/plugin.jso
 `mcpServers.docugen.args`. The workflow fails before building if the tag, those two versions and the
 pin disagree.
 
-**A release waits for `docugen-client` 0.1.0 on PyPI.** Today PyPI holds only a `0.0.1.dev0`
-reservation of that name, and `docugen-mcp` depends on `docugen-client>=0.1.0,<0.2`: a published
-`docugen-mcp` could not be installed, and PyPI never lets a version be uploaded again. The workflow
-checks that a matching `docugen-client` is on PyPI before it builds. Until then the plugin is not
-installable, and CI installs `docugen-client` from its repository instead. Tag the merge commit as
-soon as it lands: until the tag's workflow has run, the pin names a version PyPI does not have.
+**A release needs `docugen-client` 0.1.x on PyPI** (0.1.0 was published on 2026-12-05), because
+`docugen-mcp` depends on `docugen-client>=0.1.0,<0.2`: a `docugen-mcp` published without it could
+not be installed, and PyPI never lets a version be uploaded again. The workflow checks that a
+matching `docugen-client` is on PyPI before it builds. Tag the merge commit as soon as it lands:
+until the tag's workflow has run, the pin names a version PyPI does not have.
 
 ## Licence
 

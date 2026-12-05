@@ -31,8 +31,7 @@ Two plugins, for two audiences. **Only the first is for customers and only the f
 with `uvx docugen-mcp==X`; its key arrives only through a sensitive `userConfig` option, as the environment variable
 `DOCUGEN_API_KEY`. **The first listing is read only: three tools** (`docugen_billing`, `docugen_status`, `docugen_delivery`), which
 return facts and never a message from a server or the download link. Its own README, `plugins/docugen/README.md`, says what it
-runs, sends and stores. It depends on `docugen-client`, which is **not on PyPI yet** (a release waits for 0.1.0, the owner's step;
-CI installs it from `fibtecltd/fibtec-docugen`).
+runs, sends and stores. It depends on `docugen-client` (`>=0.1.0,<0.2`, on PyPI since 2026-12-05), which pip resolves with the rest.
 
 **It shares nothing with the box.** The box image takes exactly two paths of this repository, pinned by commit: `plugins/docugen-box`
 and `docugen/` (`plugins-closed.lock` and `docugen/libs.lock` in `claude-docker-ecs`, read 2026-12-04). Nothing under
@@ -40,8 +39,7 @@ and `docugen/` (`plugins-closed.lock` and `docugen/libs.lock` in `claude-docker-
 `plugins/docugen/tests/` holds that).
 
 ```bash
-pip install --no-deps "docugen-client @ git+https://github.com/fibtecltd/fibtec-docugen@main#subdirectory=docugen-client"
-pip install "mcp>=2.1.0,<3" "anyio>=4.0" "httpx>=0.27.0" pytest ruff && pip install --no-deps -e plugins/docugen
+pip install pytest ruff && pip install -e plugins/docugen    # pulls mcp, anyio, httpx and docugen-client from PyPI
 python -m pytest plugins/docugen/tests          # the real server over stdio against a stand-in key API
 claude plugin validate plugins/docugen --strict && claude plugin validate . --strict
 ```

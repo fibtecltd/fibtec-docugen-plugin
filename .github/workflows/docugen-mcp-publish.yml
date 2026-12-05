@@ -7,10 +7,10 @@ name: docugen-mcp publish
 # `uvx docugen-mcp==X`, which downloads it from PyPI on first use. Until this workflow has run once,
 # that name does not exist on PyPI and the plugin cannot start for anyone.
 #
-# A RELEASE WAITS FOR docugen-client 0.1.0 ON PYPI (the owner's step): docugen-mcp depends on
-# docugen-client>=0.1.0,<0.2, and PyPI holds only a 0.0.1.dev0 reservation of that name today. A
-# docugen-mcp published before it could not be installed, and PyPI never allows a version to be
-# uploaded again, so the first step below refuses to go on while it is missing.
+# A RELEASE NEEDS docugen-client 0.1.x ON PYPI (0.1.0 was published on 2026-12-05): docugen-mcp
+# depends on docugen-client>=0.1.0,<0.2. A docugen-mcp published without it could not be installed,
+# and PyPI never allows a version to be uploaded again, so the first step below refuses to go on
+# while it is missing.
 #
 # ONE-TIME MANUAL BOOTSTRAP REQUIRED (the owner's, as for pyvar-mcp and docugen-client): create the
 # "docugen-mcp" project on PyPI with Trusted Publishing for this exact repository, workflow and

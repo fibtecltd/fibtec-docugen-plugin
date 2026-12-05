@@ -33,15 +33,12 @@ jobs:
         run: .venv/bin/python -m pytest
 
       # docugen-mcp (plugins/docugen): the real server, run over stdio against a stand-in key API. It has its
-      # own pytest configuration (plugins/docugen/pyproject.toml), so it is a separate run. docugen-client 0.1.0
-      # is not on PyPI yet, so it is installed from its repository, with --no-deps, after the three libraries it
-      # needs; docugen-mcp is then installed with --no-deps too, so nothing else moves. Remove the git line when
-      # docugen-client 0.1.0 is on PyPI (the owner's step) and let pip resolve it.
+      # own pytest configuration (plugins/docugen/pyproject.toml), so it is a separate run. pip resolves the
+      # package's own dependencies from PyPI (mcp, anyio, httpx and docugen-client>=0.1.0,<0.2), so the tests
+      # run on what a customer's uvx would install.
       - name: Install docugen-mcp and what its tests need
         run: |
-          .venv/bin/pip install --quiet "mcp>=2.1.0,<3" "anyio>=4.0" "httpx>=0.27.0"
-          .venv/bin/pip install --quiet --no-deps "docugen-client @ git+https://github.com/fibtecltd/fibtec-docugen@main#subdirectory=docugen-client"
-          .venv/bin/pip install --quiet --no-deps ./plugins/docugen
+          .venv/bin/pip install --quiet ./plugins/docugen
 
       - name: Test docugen-mcp
         run: .venv/bin/python -m pytest plugins/docugen/tests

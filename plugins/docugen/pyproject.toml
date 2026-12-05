@@ -16,8 +16,8 @@ requires-python = ">=3.11"
 # server never builds a request of its own); httpx is named because the server catches its
 # network errors (docugen-client has it as its own dependency).
 #
-# docugen-client 0.1.0 is not on PyPI yet (only a 0.0.1.dev0 reservation): a release of this
-# package waits for it (the publish workflow checks).
+# docugen-client 0.1.0 has been on PyPI since 2026-12-05; a release of this package needs a
+# matching one there (the publish workflow checks).
 dependencies = [
     "mcp>=2.1.0,<3",
     "anyio>=4.0",
