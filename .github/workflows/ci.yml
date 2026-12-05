@@ -32,6 +32,20 @@ jobs:
       - name: Test
         run: .venv/bin/python -m pytest
 
+      # docugen-mcp (plugins/docugen): the real server, run over stdio against a stand-in key API. It has its
+      # own pytest configuration (plugins/docugen/pyproject.toml), so it is a separate run. docugen-client 0.1.0
+      # is not on PyPI yet, so it is installed from its repository, with --no-deps, after the three libraries it
+      # needs; docugen-mcp is then installed with --no-deps too, so nothing else moves. Remove the git line when
+      # docugen-client 0.1.0 is on PyPI (the owner's step) and let pip resolve it.
+      - name: Install docugen-mcp and what its tests need
+        run: |
+          .venv/bin/pip install --quiet "mcp>=2.1.0,<3" "anyio>=4.0" "httpx>=0.27.0"
+          .venv/bin/pip install --quiet --no-deps "docugen-client @ git+https://github.com/fibtecltd/fibtec-docugen@main#subdirectory=docugen-client"
+          .venv/bin/pip install --quiet --no-deps ./plugins/docugen
+
+      - name: Test docugen-mcp
+        run: .venv/bin/python -m pytest plugins/docugen/tests
+
   validate:
     name: claude plugin validate --strict
     runs-on: ubuntu-latest
@@ -49,3 +63,28 @@ jobs:
       - name: Validate the plugin
         run: |
           HOME="$(mktemp -d)" "$RUNNER_TEMP/cc/node_modules/.bin/claude" plugin validate plugins/docugen-box --strict
+
+  # The listing is what the plugin directory reads: the marketplace and the one plugin it names. A second
+  # job, and Claude Code unpinned (etlgen's reasoning: when Claude Code tightens what it accepts in a plugin,
+  # this is where it shows), because the job above stays at the box image's version for the box plugin.
+  # A ruleset that requires checks by name must list this one too.
+  listing:
+    name: validate the listing
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Claude Code
+        run: npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/cc" @anthropic-ai/claude-code
+
+      - name: Validate the marketplace
+        run: |
+          HOME="$(mktemp -d)" "$RUNNER_TEMP/cc/node_modules/.bin/claude" plugin validate . --strict
+
+      - name: Validate the plugin
+        run: |
+          HOME="$(mktemp -d)" "$RUNNER_TEMP/cc/node_modules/.bin/claude" plugin validate plugins/docugen --strict

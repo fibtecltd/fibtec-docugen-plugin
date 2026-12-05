@@ -1,0 +1,15 @@
+{
+  "name": "fibtec-docugen",
+  "description": "Fibtec's DocuGen plugin for Claude Code",
+  "owner": {
+    "name": "Fibtec Limited",
+    "url": "https://docugen.fibtec.co.uk"
+  },
+  "plugins": [
+    {
+      "name": "docugen",
+      "source": "./plugins/docugen",
+      "description": "Check your DocuGen credit and the status and delivery facts of your documentation sessions. Read-only; access to DocuGen is by request during the pilot."
+    }
+  ]
+}
