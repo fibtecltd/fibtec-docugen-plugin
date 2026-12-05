@@ -32,16 +32,16 @@ jobs:
       - name: Test
         run: .venv/bin/python -m pytest
 
-      # docugen-mcp (plugins/docugen): the real server, run over stdio against a stand-in key API. It has its
-      # own pytest configuration (plugins/docugen/pyproject.toml), so it is a separate run. pip resolves the
-      # package's own dependencies from PyPI (mcp, anyio, httpx and docugen-client>=0.1.0,<0.2), so the tests
-      # run on what a customer's uvx would install.
-      - name: Install docugen-mcp and what its tests need
-        run: |
-          .venv/bin/pip install --quiet ./plugins/docugen
+      # The customer plugin (plugins/fibtec-docugen): the real server, run over stdio against a stand-in key API,
+      # on the environment its launcher builds: the dependencies locked in uv.lock, with the same flags as
+      # plugin.json (--frozen --isolated --no-dev --no-build --no-config --no-python-downloads), plus pytest.
+      # The run above does not collect these tests (pytest.ini): they need mcp, httpx and docugen-client.
+      - name: Install uv
+        run: .venv/bin/pip install --quiet "uv==0.11.32"
 
-      - name: Test docugen-mcp
-        run: .venv/bin/python -m pytest plugins/docugen/tests
+      - name: Test the plugin on its locked environment
+        run: |
+          .venv/bin/uv run --project plugins/fibtec-docugen --frozen --isolated --no-dev --no-build --no-config --no-python-downloads --with pytest python -m pytest tests/plugin_docugen -o addopts=-q
 
   validate:
     name: claude plugin validate --strict
@@ -84,4 +84,4 @@ jobs:
 
       - name: Validate the plugin
         run: |
-          HOME="$(mktemp -d)" "$RUNNER_TEMP/cc/node_modules/.bin/claude" plugin validate plugins/docugen --strict
+          HOME="$(mktemp -d)" "$RUNNER_TEMP/cc/node_modules/.bin/claude" plugin validate plugins/fibtec-docugen --strict

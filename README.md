@@ -13,7 +13,7 @@ Two plugins, for two audiences. **Only the first is for customers and only the f
 
 | Path | For | Listed in `.claude-plugin/marketplace.json` |
 |---|---|---|
-| `plugins/docugen/` | **customers**: the `docugen` plugin for Claude Code, a read-only MCP server (`docugen-mcp`, the Python package `docugen_mcp/`) over DocuGen's key API, with its manifest, icon, README and tests | yes, the only entry |
+| `plugins/fibtec-docugen/` | **customers**: the `fibtec-docugen` plugin ("Fibtec DocuGen") for Claude Code, a read-only MCP server (the Python code in `docugen_mcp/`, started by `server.py`, on the dependencies locked in `uv.lock`) over DocuGen's key API, with its manifest, icon and README | yes, the only entry |
 | `plugins/docugen-box/` | **the box**: the plugin the documenting agent runs under inside DocuGen's sandbox | no, and a test holds it so; loaded with `--plugin-dir` by the box image, never installed |
 
 | Path | What it is |
@@ -22,26 +22,34 @@ Two plugins, for two audiences. **Only the first is for customers and only the f
 | `docugen/verify/` | the validators, standard library only: they decide what may enter DocuGen (uploaded archives, secrets) and what may leave it (Markdown, SVG, diagram sources, PDFs, the output tree and its provenance manifest). The same code runs in the box, in the delivery step and in CI |
 | `docugen/box/` | what runs around the agent in the box: the status vocabulary, the supervisor that lets nothing but status lines out of a session, the transfer of source in and output out, the provenance manifest, and the printing of PDFs |
 | `docugen/quality/` | the documentation-quality scorer (DQ), standard library only and offline: grounding and coverage checks of delivered documents against their source. Provisional, not wired into delivery, shown to nobody |
-| `tests/` | the tests of all four, with hostile inputs built in code rather than committed (the customer plugin's own tests are in `plugins/docugen/tests/`) |
+| `tests/` | the tests of all four, with hostile inputs built in code rather than committed (the customer plugin's own tests are in `tests/plugin_docugen/`, outside the plugin's path) |
 
-### The customer plugin: `plugins/docugen`
+### The customer plugin: `plugins/fibtec-docugen`
 
-`docugen` is what a customer installs from the marketplace (`/plugin marketplace add fibtecltd/fibtec-docugen-plugin`, then
-`/plugin install docugen@fibtec-docugen`). It is a stdio MCP server, `docugen-mcp`, published to PyPI and started by the plugin
-with `uvx docugen-mcp==X`; its key arrives only through a sensitive `userConfig` option, as the environment variable
-`DOCUGEN_API_KEY`. **The first listing is read only: three tools** (`docugen_billing`, `docugen_status`, `docugen_delivery`), which
-return facts and never a message from a server or the download link. Its own README, `plugins/docugen/README.md`, says what it
-runs, sends and stores. It depends on `docugen-client` (`>=0.1.0,<0.2`, on PyPI since 2026-12-05), which pip resolves with the rest.
+`fibtec-docugen` (display name "Fibtec DocuGen") is what a customer installs from the marketplace (`/plugin marketplace add
+fibtecltd/fibtec-docugen-plugin`, then `/plugin install fibtec-docugen@fibtec-docugen`). It is a stdio MCP server whose code is **in
+the plugin's own folder** and is started as `uv run --directory ${CLAUDE_PLUGIN_ROOT} --project ${CLAUDE_PLUGIN_ROOT} --frozen
+--isolated --no-dev --no-build --no-config --no-python-downloads ${CLAUDE_PLUGIN_ROOT}/server.py`, on the third-party dependencies
+locked, with hashes, in `uv.lock` (the directory refused a launcher that fetched a package at run time: it could not confirm which
+code runs). Its key arrives only through a sensitive `userConfig` option (`api_key`), as the environment variable
+`CLAUDE_PLUGIN_OPTION_API_KEY`. **The first listing is read only: three tools** (`docugen_billing`, `docugen_status`,
+`docugen_delivery`), which return facts and never a message from a server or the download link. Its own README,
+`plugins/fibtec-docugen/README.md`, says what it runs, sends and stores and what a person needs installed (uv and a Python 3.11 or
+later; nothing is downloaded or built but the locked wheels).
+
+**There is no PyPI package to release for it.** The `docugen-mcp` 0.1.0 package that was published on 2026-12-05 (the plugin's first
+launcher, `uvx docugen-mcp==0.1.0`) is not run by the plugin any more and is not maintained; its publish workflow is gone.
 
 **It shares nothing with the box.** The box image takes exactly two paths of this repository, pinned by commit: `plugins/docugen-box`
 and `docugen/` (`plugins-closed.lock` and `docugen/libs.lock` in `claude-docker-ecs`, read 2026-12-04). Nothing under
-`plugins/docugen/` or `.claude-plugin/` is on those paths, and the marketplace lists `docugen` only (a test in
-`plugins/docugen/tests/` holds that).
+`plugins/fibtec-docugen/` or `.claude-plugin/` is on those paths, and the marketplace lists `fibtec-docugen` only (a test in
+`tests/plugin_docugen/` holds that).
 
 ```bash
-pip install pytest ruff && pip install -e plugins/docugen    # pulls mcp, anyio, httpx and docugen-client from PyPI
-python -m pytest plugins/docugen/tests          # the real server over stdio against a stand-in key API
-claude plugin validate plugins/docugen --strict && claude plugin validate . --strict
+# from the repository root; the plugin's tests run on the environment its launcher builds (uv.lock), plus pytest
+uv run --project plugins/fibtec-docugen --frozen --isolated --no-dev --no-build --no-config --no-python-downloads \
+  --with pytest python -m pytest tests/plugin_docugen -o addopts=-q
+claude plugin validate plugins/fibtec-docugen --strict && claude plugin validate . --strict
 ```
 
 ### The plugin: `plugins/docugen-box`
@@ -614,10 +622,10 @@ python3 -m venv .venv && .venv/bin/pip install pytest && .venv/bin/python -m pyt
 claude plugin validate plugins/docugen-box --strict      # Claude Code 2.1.294, as in CI
 ```
 
-The customer plugin's tests are a separate run with their own configuration (`plugins/docugen/pyproject.toml`), because they
-need the `mcp` SDK, `httpx` and `docugen-client`, which the validators' tests do not: see "The customer plugin" above. CI runs both in
-the `test` job, and `claude plugin validate --strict` on the listing (the marketplace and `plugins/docugen`) in the `listing` job,
-with Claude Code unpinned: the box plugin's job stays pinned to the box's version.
+The customer plugin's tests (`tests/plugin_docugen/`) are a separate run, because they need the `mcp` SDK, `httpx` and `docugen-client`,
+which the validators' tests do not: `pytest.ini` leaves them out of the run above, and the command in "The customer plugin" runs them
+on the locked environment. CI runs both in the `test` job, and `claude plugin validate --strict` on the listing (the marketplace and
+`plugins/fibtec-docugen`) in the `listing` job, with Claude Code unpinned: the box plugin's job stays pinned to the box's version.
 
 Hostile inputs are built in the tests: archives (zip slip, symlinks, bombs, ...), SVG, Markdown, diagram sources.
 Secret-shaped strings are generated at run time (`tests/helpers.py`) so no token-looking literal is ever in the
