@@ -7,8 +7,8 @@
   },
   "plugins": [
     {
-      "name": "docugen",
-      "source": "./plugins/docugen",
+      "name": "fibtec-docugen",
+      "source": "./plugins/fibtec-docugen",
       "description": "Check your DocuGen credit and the status and delivery facts of your documentation sessions. Read-only; access to DocuGen is by request during the pilot."
     }
   ]

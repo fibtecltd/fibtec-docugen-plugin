@@ -1,4 +1,4 @@
-# DocuGen for Claude Code (`docugen-mcp`)
+# Fibtec DocuGen for Claude Code
 
 [Fibtec DocuGen](https://docugen.fibtec.co.uk) reads a repository and delivers verified documentation:
 API references, architecture overviews, onboarding guides and diagrams. This plugin lets Claude Code
@@ -31,24 +31,29 @@ session from Claude Code is not in this first release.
 
 ## Requirements
 
-- Claude Code, and [uv](https://docs.astral.sh/uv/) on your `PATH`: the plugin starts its server with
-  `uvx`, which downloads it from PyPI on first use. A "command not found" style failure is almost
-  certainly a missing uv. No uv? `pip install docugen-mcp` and change the plugin's `mcpServers`
-  command to `docugen-mcp` (with no `args`).
+- Claude Code.
+- [uv](https://docs.astral.sh/uv/) on your `PATH`. A "command not found" style failure is almost
+  certainly a missing uv.
+- **Python 3.11 or later, already installed.** The plugin starts its server with `--no-python-downloads`,
+  so uv uses the Python it finds on your machine and never downloads one. With none (or only an older
+  one) the server does not start and uv says "No interpreter found".
+- Network access to PyPI on the first start: uv installs the server's locked dependencies (listed in
+  `uv.lock`, every one with a prebuilt wheel: the launcher never builds anything). Linux (x86-64 and
+  ARM), macOS (Intel and Apple silicon) and Windows (x86-64), with Python 3.11 to 3.13.
 - A DocuGen organisation that has been enabled for the pilot, and an API key.
 
 ## Install
 
 ```
 /plugin marketplace add fibtecltd/fibtec-docugen-plugin
-/plugin install docugen@fibtec-docugen
+/plugin install fibtec-docugen@fibtec-docugen
 ```
 
-On Claude Code 2.1.275 or later, one step: `/plugin install docugen --marketplace fibtecltd/fibtec-docugen-plugin`.
+On Claude Code 2.1.275 or later, one step: `/plugin install fibtec-docugen --marketplace fibtecltd/fibtec-docugen-plugin`.
 
 Claude Code asks for your DocuGen API key during the install. It is stored as a sensitive plugin
-setting and passed to this plugin's server as an environment variable. No tool takes a key as an
-argument and none returns it.
+setting and passed to this plugin's server as an environment variable (`CLAUDE_PLUGIN_OPTION_API_KEY`,
+set by the plugin's manifest from that setting). No tool takes a key as an argument and none returns it.
 
 ## Your key
 
@@ -79,8 +84,12 @@ Ask in plain words. For example:
 
 ## What it runs, sends and stores
 
-- **Runs:** `uvx docugen-mcp==0.1.0`, a Python process on your machine that Claude Code starts and
-  stops. The version is pinned exactly.
+- **Runs:** the Python code in this plugin's own `docugen_mcp/` folder, started by `server.py` as
+  `uv run --directory ${CLAUDE_PLUGIN_ROOT} --project ${CLAUDE_PLUGIN_ROOT} --frozen --isolated --no-dev
+  --no-build --no-config --no-python-downloads ${CLAUDE_PLUGIN_ROOT}/server.py`: a Python process on your
+  machine that Claude Code starts and stops. Its third-party dependencies (`mcp`, `anyio`, `httpx`,
+  `docugen-client` and what they need) are the exact versions locked, with hashes, in `uv.lock`.
+  Nothing else is downloaded, built or run.
 - **Sends:** to `https://api.docugen.fibtec.co.uk/v1` and nowhere else (redirects are not followed):
   your key as a bearer token, and a session id when you ask about one. Never source code, file
   names, paths or anything else from your machine. DocuGen sees the label `docugen-client` as the
@@ -94,32 +103,35 @@ Ask in plain words. For example:
 
 ## For developers
 
+The tests are not in this folder (the plugin directory reads this path and nothing else): they are in
+`tests/plugin_docugen/` at the repository root. They run the real server over stdio against a stand-in
+key API, on the environment the launcher builds, from the repository root:
+
+```bash
+uv run --project plugins/fibtec-docugen --frozen --isolated --no-dev --no-build --no-config \
+  --no-python-downloads --with pytest python -m pytest tests/plugin_docugen -o addopts=-q
+```
+
+To start the server by hand (it speaks MCP over standard input and output, so use an MCP client):
+
+```bash
+CLAUDE_PLUGIN_OPTION_API_KEY=YOUR_API_KEY uv run --project plugins/fibtec-docugen --frozen \
+  --no-dev plugins/fibtec-docugen/server.py
+```
+
 `DOCUGEN_BASE_URL` overrides the address, for tests: it must be `https` (or `http` on localhost),
 with no user name, password, query or fragment. The plugin never sets it.
 
-```bash
-python3 -m venv .venv && . .venv/bin/activate
-pip install "pytest>=8" ruff
-pip install -e .        # pulls mcp, anyio, httpx and docugen-client from PyPI
-pytest tests            # the real server over stdio, against a stand-in key API
-ruff check .
-```
+### Changing it
 
-### Releasing
-
-`docugen-mcp` is published to PyPI by `.github/workflows/docugen-mcp-publish.yml` when a
-`docugen-mcp-v*` tag is pushed (Trusted Publishing; the PyPI project, with this repository,
-workflow and the `pypi` environment registered as its publisher, is a one-time step that is the
-owner's). The plugin starts the server with an exact pin, so a release changes three things
-together: `version` in `pyproject.toml`, `version` in `.claude-plugin/plugin.json`, and the pin in
-`mcpServers.docugen.args`. The workflow fails before building if the tag, those two versions and the
-pin disagree.
-
-**A release needs `docugen-client` 0.1.x on PyPI** (0.1.0 was published on 2026-12-05), because
-`docugen-mcp` depends on `docugen-client>=0.1.0,<0.2`: a `docugen-mcp` published without it could
-not be installed, and PyPI never lets a version be uploaded again. The workflow checks that a
-matching `docugen-client` is on PyPI before it builds. Tag the merge commit as soon as it lands:
-until the tag's workflow has run, the pin names a version PyPI does not have.
+- **A dependency:** edit `pyproject.toml`, run `uv lock`, and commit both. A test holds the lock file
+  to `pyproject.toml` and checks that every locked package has a wheel on every supported platform
+  (the launcher passes `--no-build`). `cryptography` is held below 49 because from 49 it has no macOS
+  Intel wheel.
+- **The version:** it is the same number in `pyproject.toml`, `.claude-plugin/plugin.json` and
+  `docugen_mcp/__init__.py` (and `uv lock` records it); a test holds them together.
+- **There is no package to publish.** The plugin runs the code in this folder, so a change ships by
+  being merged and, for the directory, resubmitted.
 
 ## Licence
 

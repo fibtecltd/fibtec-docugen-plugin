@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import secrets
+import sys
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
-from stand_in_key_api import StandIn
+
+# the plugin's code is run in place (it is never installed), so its folder goes on the path here
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "fibtec-docugen"))
+
+from stand_in_key_api import StandIn  # noqa: E402
 
 
 @pytest.fixture(scope="session")

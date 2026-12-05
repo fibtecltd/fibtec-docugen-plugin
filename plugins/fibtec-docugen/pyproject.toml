@@ -1,0 +1,17 @@
+[project]
+name = "fibtec-docugen"
+version = "0.1.0"
+description = "Fibtec DocuGen for Claude Code: a read-only MCP server (credit, session status, delivery facts) over the DocuGen key API"
+requires-python = ">=3.11"
+dependencies = [
+    "anyio==4.16.0",
+    "docugen-client>=0.1.0,<0.2",
+    "httpx==0.29.0",
+    "mcp==2.3.0",
+]
+
+[tool.uv]
+# The launcher runs with --no-build, so every locked package needs a wheel for the person's platform.
+# cryptography (mcp -> pyjwt[crypto], unused by this stdio server) stopped shipping macOS Intel wheels
+# in 49.0.0; 48.0.1 is the newest with them. Lift this when that no longer matters.
+constraint-dependencies = ["cryptography<49"]

@@ -227,7 +227,7 @@ def test_not_enabled_is_ordinary_text_with_the_request_link_and_not_an_error(sta
 # ── the key ────────────────────────────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("missing", [None, "${user_config.docugen_api_key}"])
+@pytest.mark.parametrize("missing", [None, "${user_config.api_key}"])
 def test_a_missing_key_is_a_clear_reply_and_the_server_still_lists_its_tools(stand_in, missing):
     session = run([("docugen_billing", {})], key=missing, base_url=stand_in.url)
 
@@ -277,7 +277,7 @@ def test_without_an_override_the_address_is_the_key_apis_own():
     from docugen_mcp.config import DEFAULT_BASE_URL, Settings
 
     assert DEFAULT_BASE_URL == "https://api.docugen.fibtec.co.uk/v1"
-    assert Settings.from_env({"DOCUGEN_API_KEY": "dgk_x"}).base_url == DEFAULT_BASE_URL
+    assert Settings.from_env({"CLAUDE_PLUGIN_OPTION_API_KEY": "dgk_x"}).base_url == DEFAULT_BASE_URL
 
 
 def test_a_key_that_docugen_refuses_gives_one_sentence_naming_the_scopes(stand_in, api_key):

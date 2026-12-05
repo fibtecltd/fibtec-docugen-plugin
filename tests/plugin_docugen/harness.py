@@ -31,7 +31,7 @@ from typing import Any
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
-PLUGIN_DIR = Path(__file__).resolve().parents[1]
+PLUGIN_DIR = Path(__file__).resolve().parents[2] / "plugins" / "fibtec-docugen"
 
 
 def child_env(extra: dict[str, str], home: str) -> dict[str, str]:
@@ -111,7 +111,7 @@ def run(
     """Start the server with `key` (None: no key variable at all), make the calls, return all."""
     env: dict[str, str] = {}
     if key is not None:
-        env["DOCUGEN_API_KEY"] = key
+        env["CLAUDE_PLUGIN_OPTION_API_KEY"] = key
     if base_url is not None:
         env["DOCUGEN_BASE_URL"] = base_url
     env.update(extra_env or {})
@@ -140,7 +140,7 @@ def raw_frames(
     return (every line the child wrote to stdout, everything it wrote to stderr)."""
     env: dict[str, str] = {"DOCUGEN_BASE_URL": base_url}
     if key is not None:
-        env["DOCUGEN_API_KEY"] = key
+        env["CLAUDE_PLUGIN_OPTION_API_KEY"] = key
     with tempfile.TemporaryDirectory() as home:
         child = subprocess.Popen(  # noqa: S603 -- our own interpreter and module
             [sys.executable, "-m", "docugen_mcp"],

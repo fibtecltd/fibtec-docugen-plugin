@@ -1,8 +1,8 @@
 """docugen_mcp.config -- where the key and the address come from, and nowhere else.
 
 Reasoning:
-- **The key comes from one place: the environment variable DOCUGEN_API_KEY**, which the plugin's
-  manifest fills from a `userConfig` option marked sensitive (`${user_config.docugen_api_key}`).
+- **The key comes from one place: the environment variable CLAUDE_PLUGIN_OPTION_API_KEY**, which the
+  plugin's manifest fills from a `userConfig` option marked sensitive (`${user_config.api_key}`).
   There is no flag, no file and no tool argument that takes a key, so the model is never asked
   for one and never holds one (docs/fibtec-docugen-plugin-design-spec.md section 4a: a command run
   through Bash does not see a userConfig value, a stdio server in the plugin does).
@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 DEFAULT_BASE_URL = "https://api.docugen.fibtec.co.uk/v1"
-KEY_VARIABLE = "DOCUGEN_API_KEY"
+KEY_VARIABLE = "CLAUDE_PLUGIN_OPTION_API_KEY"
 BASE_URL_VARIABLE = "DOCUGEN_BASE_URL"
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
