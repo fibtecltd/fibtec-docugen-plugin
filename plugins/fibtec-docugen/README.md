@@ -5,6 +5,8 @@ API references, architecture overviews, onboarding guides and diagrams. This plu
 answer three questions about your organisation's DocuGen account without leaving the terminal: *is my
 setup working and what is my credit*, *where is my session*, and *what did it deliver*.
 
+The plugin is [listed in the Claude directory](https://claude.ai/customize/plugins/id/6b9e6119-720f-4ee7-8d6c-2a8f1a7a4160%40anthropic-plugin-directory?via=directory); you can also install it from this repository, below.
+
 **It is read-only.** It cannot upload your code, start a session, spend credit, delete anything or
 download the documents. **DocuGen is in pilot and access is by request**: ask here,
 <https://fibtec.co.uk/#contact>. Without access the tools say so, in one sentence.
