@@ -783,7 +783,7 @@ def test_every_cell_is_one_query_per_licence_key_over_the_whole_year():
         assert found and " OR " not in entry["q"] and "(" not in entry["q"]
         cells.add(found.groups())
         assert entry["total_count"] == 0 and entry["split"] is False
-    assert len(cells) == 160
+    assert len(cells) == 200
     assert {c[0] for c in cells} == {
         "python", "typescript", "javascript", "go", "java", "rust", "ruby", "php", "c#", "c++"}
     assert {c[1] for c in cells} == {"10..999", "1000..9999", "10000..99999", ">=100000"}

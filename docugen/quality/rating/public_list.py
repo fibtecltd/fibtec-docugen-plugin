@@ -126,8 +126,8 @@ DEFAULT_PER_STRATUM = 50
 SORT = "updated"
 ORDER = "desc"
 
-# The pool's licences (the owner's, 2026-12-06: MIT, Apache-2.0, BSD, and ISC kept), as GitHub's license keys and as the SPDX
-# ids they must carry.
+# The pool's licences (the owner's, 2026-12-06: MIT, Apache-2.0, BSD, and ISC kept), as GitHub's
+# license keys and as the SPDX ids they must carry.
 LICENCE_KEYS: tuple[tuple[str, str], ...] = (
     ("mit", "MIT"), ("apache-2.0", "Apache-2.0"),
     ("bsd-2-clause", "BSD-2-Clause"), ("bsd-3-clause", "BSD-3-Clause"), ("isc", "ISC"),
