@@ -36,12 +36,13 @@ The queries. One per (language, licence key, band, ``pushed:`` range)::
 
 sorted by ``updated`` descending, 100 a page. GitHub's search has no OR across ``license:`` that I
 could rely on [not verified: no network here; ``pool.PUBLIC_QUERY`` uses OR and is not verified
-either], so each of the owner's four keys (mit, apache-2.0, bsd-2-clause, bsd-3-clause) is its own
+either], so each of the five keys (mit, apache-2.0, bsd-2-clause, bsd-3-clause, isc) is its own
 query and a stratum is the union of its cells. The range ``S..T`` is the twelve months before
 ``--today`` up to ``--today`` itself (the brief says ``pushed:>=S``; a closed range makes
 ``--today`` binding, because ``filter_public`` calls a push after ``today`` malformed). The
-licence list is the owner's four: ISC, which ``pool.ALLOWED_LICENCES`` and protocol section 2
-also allow, is never asked for here.
+licence list is ``pool.ALLOWED_LICENCES``'s five. The owner named "MIT, Apache-2.0 or BSD" on
+2026-12-06 and then kept ISC ("keep ISC", the same day): ISC is the licence ``npm init`` writes, so
+without it the small TypeScript and JavaScript packages the pool prefers would be left out.
 
 Drawing. A part is a range whose count is at most 1,000. A stratum draws ``--per-stratum`` items
 (default 50 [proposal]) in all, shared out over its parts in proportion to their counts (whole
@@ -125,10 +126,11 @@ DEFAULT_PER_STRATUM = 50
 SORT = "updated"
 ORDER = "desc"
 
-# The owner's licences (2026-12-06), as GitHub's license keys and as the SPDX ids they must carry.
+# The pool's licences (the owner's, 2026-12-06: MIT, Apache-2.0, BSD, and ISC kept), as GitHub's license keys and as the SPDX
+# ids they must carry.
 LICENCE_KEYS: tuple[tuple[str, str], ...] = (
     ("mit", "MIT"), ("apache-2.0", "Apache-2.0"),
-    ("bsd-2-clause", "BSD-2-Clause"), ("bsd-3-clause", "BSD-3-Clause"),
+    ("bsd-2-clause", "BSD-2-Clause"), ("bsd-3-clause", "BSD-3-Clause"), ("isc", "ISC"),
 )
 # (band, the ``size:`` expression in KB), a proxy for lines of source (see the module docstring).
 SIZE_BANDS: tuple[tuple[str, str], ...] = (

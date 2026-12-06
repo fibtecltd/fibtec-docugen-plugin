@@ -32,7 +32,7 @@ TOKEN = "dummy-token-for-tests-0123456789abcdef-NOTREAL"
 TODAY = date(2026, 12, 6)
 SINCE = date(2025, 12, 6)
 SPDX = {"mit": "MIT", "apache-2.0": "Apache-2.0", "bsd-2-clause": "BSD-2-Clause",
-        "bsd-3-clause": "BSD-3-Clause"}
+        "bsd-3-clause": "BSD-3-Clause", "isc": "ISC"}
 CLEAN_README = "# Project\n\nA small library. Install it with pip.\n"
 CLEAN_LICENSE = "MIT License\n\nPermission is hereby granted, free of charge.\n"
 
@@ -772,10 +772,10 @@ def test_every_cell_is_one_query_per_licence_key_over_the_whole_year():
     result, _, _ = run()
     queries = result.manifest["queries"]
     languages = sum(len(ls) for _, ls in L.LANGUAGES)
-    assert len(queries) == len(L.SIZE_BANDS) * languages * len(L.LICENCE_KEYS) == 160
+    assert len(queries) == len(L.SIZE_BANDS) * languages * len(L.LICENCE_KEYS) == 200
     shape = re.compile(
         r"language:(\S+) size:(\S+) is:public archived:false fork:false "
-        r"pushed:2025-12-06\.\.2026-12-06 license:(mit|apache-2\.0|bsd-2-clause|bsd-3-clause)"
+        r"pushed:2025-12-06\.\.2026-12-06 license:(mit|apache-2\.0|bsd-2-clause|bsd-3-clause|isc)"
     )
     cells = set()
     for entry in queries:
@@ -930,12 +930,12 @@ def test_the_manifest_states_the_query_the_seed_the_date_and_the_wording():
         1, "2026-12-06", "2025-12-06")
     assert manifest["search"]["sort"] == "updated" and manifest["search"]["order"] == "desc"
     assert manifest["search"]["licence_keys"] == [
-        "mit", "apache-2.0", "bsd-2-clause", "bsd-3-clause"]
+        "mit", "apache-2.0", "bsd-2-clause", "bsd-3-clause", "isc"]
     assert manifest["search"]["size_bands_kb"]["xlarge"] == ">=100000"
     assert manifest["wording_patterns_sha256"] == L.PATTERNS_SHA256
     assert [p["name"] for p in manifest["wording_patterns"]] == [n for n, _ in L.WORDING_PATTERNS]
-    assert manifest["requests"]["search"] == 160 and manifest["requests"]["core"] == 10
-    assert "ISC" not in json.dumps(manifest) and "isc" not in manifest["search"]["licence_keys"]
+    assert manifest["requests"]["search"] == 200 and manifest["requests"]["core"] == 10
+    assert "isc" in manifest["search"]["licence_keys"]     # kept on the owner's word of 2026-12-06
 
 
 def test_filter_public_is_run_and_its_rejections_are_counted_by_reason():
