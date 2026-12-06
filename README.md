@@ -82,7 +82,7 @@ docugen-src grep 'class \w+' --glob '*.py' -C 1
 |---|---|
 | `archive_safe` | whether an uploaded zip/tar may be extracted: zip slip, absolute paths, symlinks and other special files, encrypted members, case collisions, bombs, counts and sizes; skips VCS and dependency directories, secret files and binaries |
 | `secret_scan` | secret-shaped strings in text: find (with a redacted preview) or redact, before anything reaches a model and again before delivery |
-| `md_policy` | whether generated Markdown is inert: no raw HTML but a few attribute-free tags, no remote images, only safe link schemes and in-repository relative paths, no bidirectional or hidden characters |
+| `md_policy` | whether generated Markdown is inert: no raw HTML but a few attribute-free tags, no remote images, only safe link schemes and in-repository relative paths, no bidirectional or hidden characters; and `docs/README.md` may not claim that every statement is cited (`readme-citation-claim`) |
 | `svg_sanitize` | allowlist rebuild of rendered SVG: no scripts, `foreignObject`, remote references, event handlers, DOCTYPE or entities |
 | `diagram_check` | Mermaid and PlantUML source policy (no includes, URLs, environment access, `click`, security directives; supported types only) and a render check through the installed tool |
 | `manifest` | the shape of the output (`docs/**` only, fixed extensions, no symlinks or executable bits) and its provenance manifest (commit or archive hash, tools, document and source hashes). PDFs are accepted only when asked for (`allow_pdf`), directly under `docs/pdf/` |
@@ -228,8 +228,10 @@ allowed. After the agent has stopped, trusted code does the printing:
                --doc PATH [--doc PATH ...]   [--combined NAME.pdf]   [--single PATH=NAME.pdf ...]
    ```
 
-   `--doc` lists the Markdown documents in reading order: `README.md`, `onboarding.md`, `architecture.md`,
-   `api-reference.md`, then any other in path order. `--combined` is `documentation.pdf`; `--single` names the PDF of one
+   `--doc` lists the Markdown documents in reading order: the README, then the onboarding, architecture and API-reference
+   documents, then any other in path order. A document has one of those roles by its file name (`onboarding.md`,
+   `architecture.md`, `api-reference.md`, or a name that holds the role's word, such as `architecture-overview.md`) or, when
+   the name says nothing, by its first level-1 heading; the first document of a role takes its place. `--combined` is `documentation.pdf`; `--single` names the PDF of one
    document after its path (`guides/setup.md` is `guides-setup.pdf`). All land in `docs/pdf/`. `--generator-version` is the
    **release of the image** that is running (the name its tag has, `1.1.0`): it is on the cover of the combined PDF, in the
    documents' metadata, and is the `generator.version` of the manifest. The image writes it, when it is built, to
