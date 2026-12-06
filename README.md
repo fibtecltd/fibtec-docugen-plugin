@@ -344,7 +344,7 @@ identity: `README.md` is present when any `README.md` is under a named directory
 broader reading is a three-line change and would let any sibling file in). (4) A statement none of whose citations points at a file
 or directory of the source gets no help: the rule loosens which tokens need the cited lines, it does not stand in for them. (5) At
 most 32 directories of one statement are read (`MAX_NAMED_DIRS`, a bound that can only lower a score). (6) The planted-error
-benchmark is unchanged (`DQP-0.3.0`): its own count of fully supported statements does not use this rule (see below).
+benchmark is unchanged by it (`DQP-0.4.0`): its own count of fully supported statements does not use this rule (see below).
 
 ### Diagrams (`A3`, `B3`)
 
@@ -504,7 +504,7 @@ them. `A4` is 26 of 27 (0.884): 25 routes claimed, 24 found (the missing one is 
 python3 -m pytest tests/quality
 ```
 
-### Planted-error benchmark (offline, DQP-0.3.0)
+### Planted-error benchmark (offline, DQP-0.4.0)
 
 `docugen/quality/planted.py` and `bench.py` measure how often the scorer **misses a known error**: they put one error into
 a temporary copy of the documents (or of the source), score the copy, and compare with the score of the unchanged trees.
@@ -514,8 +514,26 @@ scorer itself is not touched by them and still draws no random number; a test pi
 and `tempfile`, and only as `random.Random(seed)`.
 
 ```bash
-python3 -I -m docugen.quality.bench planted --docs DIR --source DIR [--per-class 30] [--seed N] [--json] [--docs-mount PATH]
+python3 -I -m docugen.quality.bench planted --docs DIR --source DIR [--per-class 30] [--seed N] [--classes LIST] [--json] [--docs-mount PATH]
+python3 -I -m docugen.quality.bench plant   --docs DIR --source DIR --out DIR [--per-class 30] [--seed N] [--classes LIST] [--json]
+python3 -I -m docugen.quality.bench score   --manifest FILE --docs DIR --source DIR [--out FILE] [--json]
 ```
+
+`planted` plants and scores in one run (the eleven synthetic classes below, unless `--classes` names others: `all`, or class keys,
+numbers or ids such as `P1,P3`). The rating protocol (section 5) needs the two apart, because the hash of the manifest is recorded
+**before** the scorer runs on the planted copies: `plant` writes, under `--out` (new or empty, outside both trees), only the files each
+plant changes (`plants/<class>/<n>/<docs|source>/<path>`) and `manifest.json` (per plant: id, class, variant, document path, line, seed
+and the SHA-256 of each changed file before and after; per class: candidates, sites, exclusions and `sites_below_min`; the layout
+digest of both trees), sorted and byte for byte the same for a seed and two trees, and **never calls the scorer's entry point** (it
+does use the support check of `citations.py` on the unplanted documents, to find the statements a plant can make worse). It prints the
+SHA-256 of the manifest. `score` reads a manifest and its copies, refuses (`PlantError`, one fixed word: `version_mismatch`,
+`trees_changed`, `copy_changed`, `copy_missing`, `original_changed`, `manifest_format`, `manifest_unreadable`) a manifest that is not
+of this version, trees other than the ones planted from, or a copy that is not what was written, scores each copy, writes
+`results.json` beside the manifest (one record per plant: class, variant, detected, components that fell) and prints, per class, `k`
+missed of `n` planted with the exact one-sided 95% upper bound, `1 - 0.05 ** (1 / n)` when `k` is 0. `plant` takes all fifteen
+classes unless told otherwise. `planted` is the two steps run one after the other in a temporary directory: its output is the one it
+had before the split (checked on the slice 1 fixture, seeds 1, 5 and 11, JSON and text, and on a layout with the documents inside the
+source).
 
 | # | Class | One planted error | Expected to fall |
 |---|---|---|---|
@@ -530,6 +548,23 @@ python3 -I -m docugen.quality.bench planted --docs DIR --source DIR [--per-class
 | 9 | `diagram-renamed-node` | in a `.mmd` or `.puml` source, a node is renamed everywhere it is written (its edges and its declaration) to a name found nowhere else | `A3` |
 | 10 | `diagram-swapped-edge` | in a `.mmd` or `.puml` source, the two ends of an edge are swapped | none (limit: no component reads edges) |
 | 11 | `added-definition` | in a copy of the **source**, a route or a command that no text of either tree names is added: a function under a route decorator appended to a Python file (`py-route`), an `add_parser` call beside one (`py-cli`), or a path key with a `get` operation before the first path key of an OpenAPI file (`openapi-path`) | `B1` |
+| P1 | `clause-same-file` | a clause naming something the **same** cited file writes, but only beyond the cited lines and their 5-line margin, is added to a supported statement, before its citation (the words "and the same file also mentions" and the name in a code span) | `A1b` (the statement scores 0.5) |
+| P2 | `clause-other-file` | a clause naming something that only **other** files of the source write (no cited file, in any spelling) is added (the words "and the repository also mentions" and the name in a code span) | `A1b` (the statement scores 0) |
+| P3 | `range-on-heading` | a citation of a supported statement moves to the single line of the Markdown heading that precedes its lines, when the lines around that heading no longer hold a name the cited lines held | `A1b` (0.5) |
+| P4 | `condition-dropped` | a conditional word (`only`, `unless`, `except`, `when`, `if`) of a supported statement is deleted with its clause (to the next comma, bracket or stop, or the citation), when the cited lines hold the same word and every name left is one the statement already carried | none (a **known blind spot**: every name left is still supported; never a gate) |
+
+Classes P1 to P4 come from the six PARTLY statements of the spot check of 2026-11-30 (protocol section 5) and are kept apart from the
+eleven synthetic ones (`SPOT_CLASSES`; `ALL_CLASSES` has both), so that the numbers pinned for those do not move. Their sites are
+written in plain text terms like the others (a name is in the cited lines when a whole-word search finds it, case ignored, in the
+spellings of `_name_forms`); a name a clause carries is identifier-shaped (`snake_case`, `ENV_VAR` with an underscore, or `camelCase` with a capital
+inside), is not a name of the outside world and is not the cited file's own name; at most 40 names are tried per statement. P3 knows
+only the headings of Markdown files (`.md`, `.mdx`, `.markdown`; fenced code is not read): a citation of any other file is
+`no_heading_line`. P4's window is the cited lines +-5. A class with fewer than 30 sites on the documents says so in its result
+(`sites_below_min`, and `sites < 30` in the text) and cannot meet. The new reason words are `no_insertion_point`, `no_outside_name`,
+`no_name_elsewhere`, `no_heading_line`, `heading_window_holds_tokens`, `no_conditional` and `condition_not_in_source`. On the slice 1
+fixture (candidates and sites): P1 26 and 8 (`uncited` 8, `no_outside_name` 9), P2 26 and 17, P3 18 and 0 (`no_heading_line` 16: the
+cited files are code) and P4 26 and 0 (`no_conditional` 15, `condition_not_in_source` 2). Nothing has been run on the trial trees of
+the DocuGen documents [not verified].
 
 A plant is **missed** unless an expected component is measured both before and after and is strictly lower after. A fall of
 the overall score, and a component that turns `not_measured`, are counted apart and never count as a detection. A class
@@ -558,7 +593,7 @@ source snapshot `dq-src-82ca053`) there are 417 statements: 246 cited, 188 testa
 cited but untestable and 12 scored below 1. (That count is the benchmark's own call of the support function, which is not given
 the statement's text, so the directory rule of `DQ-0.3.1` does not apply to it: the scorer itself scores one of those 12, `onboarding.md`
 line 149, as 1, which is 177 fully supported. A plant goes only into a statement that is fully supported on the benchmark's count,
-which is one the scorer scores 1 too. `planted.py` and `DQP-0.3.0` are unchanged: at `--per-class 30 --seed 1` classes 1 to 5
+which is one the scorer scores 1 too. `planted.py` and its version (then `DQP-0.3.0`) were unchanged by that rule: at `--per-class 30 --seed 1` classes 1 to 5
 each have 30 plants, 30 detected and 0 missed, before and after the rule.) Candidates and sites per class there (the same on seeds 1 and 2): 1: 487 and 177; 2: 142 and 46; 3: 548 and 469; 4: 348 and 106;
 5: 371 and 371; 6: 19 and 19; 7: 266 and 72; 8: 417 and 87; 9: 108 and 28; 10: 153 and 139; 11: 6 and 6. The largest exclusions are
 class 1 `uncited` 227 and `external_name` 48; class 2 `uncited` 71; class 3 `not_in_source` 78 (a named path that is not a
@@ -604,9 +639,11 @@ Python, JS/TS and Go shapes only) and `not_unique_definition` 28. Beyond the exc
 
 **Versions.** The site rules (what a candidate is, each reason that excludes one, the windows, shifts and name forms) are
 part of `PLANTED_VERSION`. Any change to one of them is a new version, and the version in force when the first rating starts
-is the one that counts. `DQP-0.3.0` is the version in force: it gives class 7 an expectation per variant (`route-key` expects `A4`,
-`def-gone` `A2`, `def-residual` none), adds class 11 with three reason words (`not_system_code`, `receiver_not_read`, `no_host_shape`),
-and changes no site rule of classes 1 to 10. `DQP-0.2.0` expected `A3` of class 9 (which `DQP-0.1.0` listed as a limit), excluded
+is the one that counts. `DQP-0.4.0` is the version in force: it adds the four classes P1 to P4 (seven reason words, listed above) and the
+`plant` and `score` steps, and changes no site rule or mutation of classes 1 to 11 (the numbers pinned on the slice 1 fixture are the
+same, and `planted` gives the output it gave). `DQP-0.3.0` gave class 7 an expectation per variant (`route-key` expects `A4`,
+`def-gone` `A2`, `def-residual` none), added class 11 with three reason words (`not_system_code`, `receiver_not_read`, `no_host_shape`),
+and changed no site rule of classes 1 to 10. `DQP-0.2.0` expected `A3` of class 9 (which `DQP-0.1.0` listed as a limit), excluded
 handles and failing names from class 9, and read the diagram file extensions of the scorer (`.pu` as well).
 `tests/quality/test_planted.py` pins the candidates and sites on the slice 1 fixture, so a change to a rule fails a test and
 has to be a version bump.

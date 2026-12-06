@@ -207,7 +207,7 @@ def test_every_string_in_the_json_is_a_fixed_word(tmp_path: Path, capsys: pytest
     values = {c.key for c in CLASSES} | {x for c in CLASSES for x in c.expected} | {c.limit for c in CLASSES if c.limit}
     values |= set(REASONS)                                          # the reason words are keys of "excluded" and "not_eligible"
     values |= {"A1a", "A1b", "A2", "A3", "A4", "B1", "B2", "B3", "C1", "C2", "measured", "not_measured", "not_applicable", "absent",
-               "docugen.quality.bench planted", "DQP-0.3.0", "DQ-0.3.1", "node_read", "node_plain", "unclassified",
+               "docugen.quality.bench planted", "DQP-0.4.0", "DQ-0.3.1", "node_read", "node_plain", "unclassified",
                "snake", "camel", "env", "word", "integer", "cited-path", "named-path", "forward", "backward", "beyond-end",
                "target", "anchor", "def-gone", "def-residual", "route-key", "negation", "node", "edge", "py-route", "py-cli",
                "openapi-path"}
@@ -244,7 +244,7 @@ def test_the_text_output_prints_the_seed_the_table_and_the_limits(tmp_path: Path
     docs, src = bulk(tmp_path)
     assert bench.main(["planted", "--docs", str(docs), "--source", str(src), "--per-class", "30", "--seed", "21"]) == 0
     text = capsys.readouterr().out
-    assert "seed 21" in text and "per-class 30" in text and "DQP-0.3.0" in text and "scorer DQ-0.3.1" in text
+    assert "seed 21" in text and "per-class 30" in text and "DQP-0.4.0" in text and "scorer DQ-0.3.1" in text
     assert "limit (token_scorer)" in text and "limit (no_component)" in text
     assert "24 sites, fewer than 30: cannot meet" in text                              # the links
     assert text.count("\n") > 12 and "wrong-identifier" in text and "meets" in text
@@ -378,3 +378,951 @@ def test_nothing_about_the_trees_reaches_the_new_lines(tmp_path: Path, capsys: p
         out = run_text(docs, src, capsys, *flags)
         for m in MARKERS:
             assert m.lower() not in out.lower(), (flags, m)
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════════════════
+# DQP-0.4.0: P1 to P4, and planting split from scoring (rating protocol section 5 and section 7,
+# steps 6 and 7)
+# ══════════════════════════════════════════════════════════════════════════════════════════════════
+import hashlib  # noqa: E402
+
+from docugen.quality import planted as P  # noqa: E402
+from docugen.quality.planted import ALL_CLASSES, PlantError  # noqa: E402
+from tests.quality.test_planted import spot_tree  # noqa: E402
+
+# the package re-exports the function under the module's name
+score_module = sys.modules["docugen.quality.score"]
+
+
+def run_cli_step(
+    step: str, args: list[str], hashseed: str, cwd: Path
+) -> subprocess.CompletedProcess[str]:
+    env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(REPO), "PYTHONHASHSEED": hashseed}
+    return subprocess.run(
+        [sys.executable, "-P", "-m", "docugen.quality.bench", step, *args],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=cwd,
+        check=False,
+    )
+
+
+# ── the bound for no misses, and the line that reports it ─────────────────────────────────────────
+def test_the_bound_for_no_misses_is_one_minus_a_twentieth_to_the_one_over_n() -> None:
+    assert (
+        bench.zero_miss_bound(30) == 1 - 0.05 ** (1 / 30)
+        and round(bench.zero_miss_bound(30), 4) == 0.0950
+    )
+    for n in (1, 7, 29, 30, 60, 300):
+        assert bench.zero_miss_bound(n) == pytest.approx(binom_upper(0, n), abs=1e-12)
+        assert bench.miss_bound(0, n) == bench.zero_miss_bound(n)
+    assert round(bench.miss_bound(1, 30), 4) == 0.1486 and bench.miss_bound(1, 30) == binom_upper(
+        1, 30
+    )
+    with pytest.raises(ValueError):
+        bench.zero_miss_bound(0)
+
+
+def test_the_miss_report_gives_k_n_and_the_bound_per_class_and_says_what_it_is_not() -> None:
+    rows = [
+        row(30, 30),
+        row(30, 29),
+        row(0, 0, "wrong-number", sites=0),
+        ClassRow(CLASS_BY_KEY["negated-sentence"], sites=40, planted=30, detected=0),
+        ClassRow(P.ALL_BY_KEY["clause-same-file"], sites=12, planted=12, detected=12),
+    ]
+    lines = bench.miss_lines(rows)
+    assert lines[0] == " 1  wrong-identifier: k=0 n=30  bound95=0.0950  meets"
+    assert lines[1] == " 1  wrong-identifier: k=1 n=30  bound95=0.1486  does not meet"
+    assert lines[2] == " 2  wrong-number: k=0 n=0  no plants  sites < 30 (0 sites): cannot meet"
+    assert (
+        lines[3] == " 8  negated-sentence: k=30 n=30  bound95=1.0000  known blind spot: not a gate"
+    )
+    assert (
+        lines[4]
+        == "P1  clause-same-file: k=0 n=12  bound95=0.2209  sites < 30 (12 sites): cannot meet"
+    )
+
+
+# ── choosing classes ──────────────────────────────────────────────────────────────────────────────
+def test_classes_are_chosen_by_key_number_or_protocol_id() -> None:
+    sel = bench._select
+    # the old default: eleven
+    assert [c.key for c in sel(None)] == [c.key for c in CLASSES]
+    assert [c.label for c in sel(None, ALL_CLASSES)] == [c.label for c in ALL_CLASSES]
+    assert [c.label for c in sel(["all"])] == [c.label for c in ALL_CLASSES]
+    # table order, id case ignored
+    assert [c.label for c in sel(["p3", "P1", "wrong-number"])] == ["2", "P1", "P3"]
+    # one class by two names is one class
+    assert [c.label for c in sel(["3", "invented-file"])] == ["3"]
+    for bad in (["12"], ["P5"], ["15"], ["spot"], [""]):
+        with pytest.raises(ValueError):
+            sel(bad)
+
+
+# ── the plant step ────────────────────────────────────────────────────────────────────────────────
+def planted_out(
+    tmp_path: Path, name: str = "out", **kw: object
+) -> tuple[Path, Path, Path, bench.PlantRun]:
+    docs, src = spot_tree(tmp_path)
+    out = tmp_path / name
+    # type: ignore[arg-type]
+    run = bench.run_plant_step(str(docs), str(src), str(out), **kw)
+    return docs, src, out, run
+
+
+def test_plant_writes_only_the_changed_files_and_a_sorted_manifest(tmp_path: Path) -> None:
+    docs, src = spot_tree(tmp_path)
+    before = (tree_hash(docs), tree_hash(src))
+    out = tmp_path / "out"
+    run = bench.run_plant_step(str(docs), str(src), str(out), per_class=6, seed=4)
+    raw = (out / "manifest.json").read_bytes()
+    man = json.loads(raw)
+    assert run.sha256 == hashlib.sha256(raw).hexdigest() and run.path == str(
+        (out / "manifest.json").resolve()
+    )
+    assert (man["tool"], man["version"], man["seed"], man["per_class"]) == (
+        "docugen.quality.planted",
+        "DQP-0.4.0",
+        4,
+        6,
+    )
+    # every class, in table order
+    assert [c["class"] for c in man["classes"]] == [c.key for c in ALL_CLASSES]
+    assert [c["id"] for c in man["classes"]] == [c.label for c in ALL_CLASSES]
+    plants = man["plants"]
+    order = {c.key: i for i, c in enumerate(ALL_CLASSES)}
+    assert plants == sorted(plants, key=lambda p: (order[p["class"]], p["id"])) and len(plants) > 40
+    assert {k for p in plants for k in p} == {
+        "id",
+        "class",
+        "variant",
+        "target",
+        "path",
+        "line",
+        "seed",
+        "edits",
+        "files",
+    }
+    assert {p["seed"] for p in plants} == {4}
+    written = {str(p.relative_to(out)) for p in out.rglob("*") if p.is_file()}
+    listed = {f"plants/{p['id']}/{f['target']}/{f['path']}" for p in plants for f in p["files"]}
+    # nothing else, no whole tree
+    assert written == listed | {"manifest.json"}
+    for p in plants:
+        for f in p["files"]:
+            copy = (out / "plants" / p["id"] / f["target"] / f["path"]).read_bytes()
+            root = docs if f["target"] == "docs" else src
+            assert hashlib.sha256(copy).hexdigest() == f["after_sha256"] != f["before_sha256"]
+            assert hashlib.sha256((root / f["path"]).read_bytes()).hexdigest() == f["before_sha256"]
+        # the manifest names the changed line
+        if p["target"] == "docs" and p["edits"] == 1:
+            (copy_file,) = p["files"]
+            old = (docs / copy_file["path"]).read_text().split("\n")
+            new = (out / "plants" / p["id"] / "docs" / copy_file["path"]).read_text().split("\n")
+            assert [i + 1 for i, (a, b) in enumerate(zip(old, new, strict=True)) if a != b] == [
+                p["line"]
+            ], p["id"]
+    assert (tree_hash(docs), tree_hash(src)) == before
+
+
+def test_the_manifest_says_when_a_class_has_fewer_than_thirty_sites(tmp_path: Path) -> None:
+    _docs, _src, out, _run = planted_out(tmp_path, per_class=30, seed=1)
+    man = json.loads((out / "manifest.json").read_text())
+    by = {c["class"]: c for c in man["classes"]}
+    assert (
+        by["clause-same-file"]["sites"] == 24 and by["clause-same-file"]["sites_below_min"] is True
+    )
+    assert by["clause-same-file"]["planted"] == 24 and by["clause-same-file"]["id"] == "P1"
+    assert all(c["sites_below_min"] == (c["sites"] < 30) for c in man["classes"])
+    assert (
+        by["negated-sentence"]["limit"] == "token_scorer"
+        and by["condition-dropped"]["limit"] == "token_scorer"
+    )
+    assert (
+        man["min_sites"] == 30
+        and man["population"]["statements"] > 0
+        and man["trees"]["docs"]["files"] == 1
+    )
+
+
+def test_plant_is_the_same_byte_for_byte_for_a_seed_and_two_trees(tmp_path: Path) -> None:
+    docs, src = spot_tree(tmp_path)
+    runs = [
+        bench.run_plant_step(str(docs), str(src), str(tmp_path / f"o{i}"), per_class=8, seed=9)
+        for i in range(2)
+    ]
+    other = bench.run_plant_step(str(docs), str(src), str(tmp_path / "o2"), per_class=8, seed=10)
+    assert runs[0].sha256 == runs[1].sha256 != other.sha256
+    assert tree_hash(tmp_path / "o0") == tree_hash(tmp_path / "o1") != tree_hash(tmp_path / "o2")
+    # a second copy of the same two trees, somewhere else: the same manifest (no path of the machine
+    # is in it)
+    import shutil
+
+    shutil.copytree(docs, tmp_path / "again" / "docs")
+    shutil.copytree(src, tmp_path / "again" / "src")
+    run3 = bench.run_plant_step(
+        str(tmp_path / "again" / "docs"),
+        str(tmp_path / "again" / "src"),
+        str(tmp_path / "o3"),
+        per_class=8,
+        seed=9,
+    )
+    assert run3.sha256 == runs[0].sha256 and tree_hash(tmp_path / "o3") == tree_hash(
+        tmp_path / "o0"
+    )
+
+
+def test_plant_gives_the_same_manifest_whatever_the_hash_seed(tmp_path: Path) -> None:
+    docs, src = spot_tree(tmp_path)
+    hostile = tmp_path / "cwd"
+    hostile.mkdir()
+    (hostile / "json.py").write_text("raise SystemExit('shadowed')\n")
+    shas = []
+    for i, hashseed in enumerate(("1", "987", "31337")):
+        args = [
+            "--docs",
+            str(docs),
+            "--source",
+            str(src),
+            "--out",
+            str(tmp_path / f"h{i}"),
+            "--per-class",
+            "10",
+            "--seed",
+            "13",
+            "--json",
+        ]
+        r = run_cli_step("plant", args, hashseed, hostile)
+        assert r.returncode == 0, r.stderr
+        shas.append(json.loads(r.stdout)["manifest_sha256"])
+    assert len(set(shas)) == 1 and tree_hash(tmp_path / "h0") == tree_hash(
+        tmp_path / "h1"
+    ) == tree_hash(tmp_path / "h2")
+
+
+def test_plant_never_calls_the_scorer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def boom(*a: object, **k: object) -> None:
+        raise AssertionError("the scorer was called by the plant step")
+
+    docs, src = spot_tree(tmp_path)
+    monkeypatch.setattr(P, "run_scorer", boom)
+    monkeypatch.setattr(bench, "score", boom)
+    monkeypatch.setattr(score_module, "score", boom)
+    run = bench.run_plant_step(str(docs), str(src), str(tmp_path / "out"), per_class=5, seed=2)
+    # type: ignore[arg-type]
+    assert run.sha256 and len(run.manifest["plants"]) > 20
+    assert (
+        bench.main(
+            ["plant", "--docs", str(docs), "--source", str(src), "--out", str(tmp_path / "out2")]
+        )
+        == 0
+    )
+    assert "manifest.json sha256 " in capsys.readouterr().out
+    # and the patch does bite
+    with pytest.raises(AssertionError):
+        bench.run_score_step(run.path, str(docs), str(src))
+
+
+def test_plant_refuses_an_output_that_is_not_empty_or_lies_inside_an_input(tmp_path: Path) -> None:
+    docs, src = spot_tree(tmp_path)
+    before = (tree_hash(docs), tree_hash(src))
+    busy = tmp_path / "busy"
+    busy.mkdir()
+    (busy / "keep.txt").write_text("keep\n")
+    for out, word in (
+        (busy, "out_not_empty"),
+        (docs / "out", "out_inside_input"),
+        (src, "out_inside_input"),
+        (src / "sub" / "out", "out_inside_input"),
+        (tmp_path / "docs", "out_inside_input"),
+    ):
+        with pytest.raises(PlantError, match=word):
+            bench.run_plant_step(str(docs), str(src), str(out), per_class=2)
+    assert (busy / "keep.txt").read_text() == "keep\n" and [p.name for p in busy.iterdir()] == [
+        "keep.txt"
+    ]
+    assert (tree_hash(docs), tree_hash(src)) == before
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    # an empty directory is fine
+    bench.run_plant_step(str(docs), str(src), str(empty), per_class=2)
+    assert (empty / "manifest.json").is_file()
+
+
+def test_plant_can_be_limited_to_some_classes(tmp_path: Path) -> None:
+    _d, _s, out, run = planted_out(tmp_path, per_class=3, classes=["P1", "p3", "wrong-number"])
+    man = json.loads((out / "manifest.json").read_text())
+    assert [c["id"] for c in man["classes"]] == ["2", "P1", "P3"]
+    assert {p["class"] for p in man["plants"]} == {
+        "wrong-number",
+        "clause-same-file",
+        "range-on-heading",
+    }
+    assert run.to_dict()["classes"] == [
+        {
+            k: c[k]
+            for k in (
+                "number",
+                "id",
+                "class",
+                "candidates",
+                "sites",
+                "sites_below_min",
+                "planted",
+                "rejected",
+            )
+        }
+        for c in man["classes"]
+    ]
+    with pytest.raises(ValueError):
+        bench.run_plant_step(
+            str(tmp_path / "docs"), str(tmp_path / "src"), str(tmp_path / "x"), classes=["P9"]
+        )
+
+
+# ── the score step ────────────────────────────────────────────────────────────────────────────────
+def test_score_reads_the_manifest_and_the_copies_and_judges_every_plant(tmp_path: Path) -> None:
+    docs, src, out, run = planted_out(tmp_path, per_class=30, seed=3)
+    before = (tree_hash(docs), tree_hash(src), tree_hash(out))
+    scored = bench.run_score_step(run.path, str(docs), str(src), tmp_root=scratch(tmp_path))
+    by = {r.cls.key: r for r in scored.result.rows}
+    assert [r.cls.key for r in scored.result.rows] == [c.key for c in ALL_CLASSES]
+    for key in ("clause-same-file", "clause-other-file", "range-on-heading"):
+        r = by[key]
+        assert (
+            r.sites == r.planted == r.detected > 0
+            and r.missed == 0
+            and r.moved == {"A1b": r.planted}
+        ), key
+        assert (
+            r.to_dict()["sites_below_min"] is True
+            and not r.meets
+            and r.to_dict()["id"] in ("P1", "P2", "P3")
+        )
+    p4 = by["condition-dropped"]
+    assert (
+        p4.planted == p4.missed == 12
+        and p4.detected == 0
+        and p4.moved == {}
+        and p4.overall_fell == 0
+    )
+    assert (
+        p4.cls.expected == ()
+        and p4.cls.limit == "token_scorer"
+        and p4.to_dict()["upper_bound"] == 1.0
+    )
+    assert len(scored.plants) == len(json.loads((out / "manifest.json").read_text())["plants"])
+    assert {k for p in scored.plants for k in p} == {
+        "id",
+        "class",
+        "variant",
+        "detected",
+        "moved",
+        "overall_fell",
+        "turned_not_measured",
+    }
+    assert (
+        scored.manifest_sha256 == run.sha256
+        and scored.to_dict()["tool"] == "docugen.quality.bench score"
+    )
+    # nothing was written, anywhere
+    assert (tree_hash(docs), tree_hash(src), tree_hash(out)) == before
+    assert list((tmp_path / "scratch").iterdir()) == []
+
+
+def test_the_two_steps_give_what_the_one_run_gives(tmp_path: Path) -> None:
+    docs, src, _out, run = planted_out(tmp_path, per_class=30, seed=6)
+    two = bench.run_score_step(
+        run.path, str(docs), str(src), tmp_root=scratch(tmp_path)
+    ).result.to_dict()
+    one = run_planted(
+        str(docs), str(src), per_class=30, seed=6, classes=["all"], tmp_root=scratch(tmp_path)
+    ).to_dict()
+    assert two == one and len(two["classes"]) == 15 and two["version"] == "DQP-0.4.0"
+
+
+def reference(
+    docs: Path, src: Path, seed: int, per_class: int, keys: list[str]
+) -> dict[str, tuple[int, int, dict[str, int]]]:
+    """The one-run algorithm as it was before the split: choose, then plant and score each place
+    directly."""
+    c = P.Corpus(str(docs), str(src))
+    base = bench.score(str(docs), str(src), docs_mount=c.mount).result
+    out: dict[str, tuple[int, int, dict[str, int]]] = {}
+    for key in keys:
+        planted = detected = 0
+        moved: dict[str, int] = {}
+        for plant in P.choose(c, P.ALL_BY_KEY[key], seed, per_class).plants:
+            v = P.run_plant(c, plant, base)
+            planted += 1
+            detected += v.detected
+            for cid in v.moved:
+                moved[cid] = moved.get(cid, 0) + 1
+        out[key] = (planted, detected, moved)
+    return out
+
+
+def test_the_old_one_run_path_gives_what_planting_and_scoring_each_place_directly_gives(
+    tmp_path: Path,
+) -> None:
+    docs, src = bulk(tmp_path)
+    keys = [c.key for c in CLASSES]
+    got = run_planted(str(docs), str(src), per_class=4, seed=8, tmp_root=scratch(tmp_path))
+    # eleven, as it always was
+    assert [r.cls.key for r in got.rows] == keys
+    want = reference(docs, src, 8, 4, keys)
+    assert {r.cls.key: (r.planted, r.detected, r.moved) for r in got.rows} == want
+    spot = run_planted(
+        str(docs),
+        str(src),
+        per_class=4,
+        seed=8,
+        classes=["P1", "P2", "P3", "P4"],
+        tmp_root=scratch(tmp_path),
+    )
+    assert {r.cls.key: (r.planted, r.detected, r.moved) for r in spot.rows} == reference(
+        docs, src, 8, 4, [c.key for c in P.SPOT_CLASSES]
+    )
+    assert list((tmp_path / "scratch").iterdir()) == []
+
+
+def rewrite_manifest(path: Path, change: object) -> None:
+    man = json.loads(path.read_text())
+    # type: ignore[operator]
+    change(man)
+    path.write_text(json.dumps(man, indent=1, sort_keys=True) + "\n")
+
+
+def test_score_refuses_a_manifest_that_is_not_one_of_this_version(tmp_path: Path) -> None:
+    docs, src, out, run = planted_out(tmp_path, per_class=2, classes=["wrong-number"])
+    manifest = out / "manifest.json"
+    original = manifest.read_text()
+    cases = [
+        (lambda m: m.update(version="DQP-0.3.0"), "version_mismatch"),
+        (lambda m: m.update(tool="something else"), "manifest_format"),
+        (lambda m: m.pop("plants"), "manifest_format"),
+        (lambda m: m["plants"][0].update(files=[]), "manifest_format"),
+        (lambda m: m["plants"][0].update(id="../../x/001"), "manifest_format"),
+        (lambda m: m["plants"][0].update({"class": "no-such-class"}), "manifest_format"),
+        (lambda m: m["plants"][0].update({"class": ["unhashable"]}), "manifest_format"),
+        (lambda m: m["plants"][0]["files"][0].update(path="../../outside.md"), "manifest_format"),
+        (lambda m: m["plants"][0]["files"][0].update(path="/etc/passwd"), "manifest_format"),
+        (lambda m: m["plants"][0]["files"][0].update(after_sha256="zz"), "manifest_format"),
+        (lambda m: m["classes"][0].update(sites="many"), "manifest_format"),
+    ]
+    for change, word in cases:
+        manifest.write_text(original)
+        rewrite_manifest(manifest, change)
+        with pytest.raises(PlantError, match=word):
+            bench.run_score_step(str(manifest), str(docs), str(src), tmp_root=scratch(tmp_path))
+    for junk in ("not json", "[]", "{", ""):
+        manifest.write_text(junk)
+        with pytest.raises(PlantError, match="manifest_unreadable|manifest_format"):
+            bench.run_score_step(str(manifest), str(docs), str(src))
+    with pytest.raises(PlantError, match="manifest_unreadable"):
+        bench.run_score_step(str(out / "gone.json"), str(docs), str(src))
+    manifest.write_text(original)
+    assert (
+        bench.run_score_step(
+            str(manifest), str(docs), str(src), tmp_root=scratch(tmp_path)
+        ).manifest_sha256
+        == run.sha256
+    )
+
+
+def test_score_refuses_trees_or_copies_that_are_not_the_ones_that_were_planted(
+    tmp_path: Path,
+) -> None:
+    docs, src, out, run = planted_out(tmp_path, per_class=2, classes=["wrong-number"])
+    man = json.loads((out / "manifest.json").read_text())
+    first = man["plants"][0]
+    copy = out / "plants" / first["id"] / "docs" / first["files"][0]["path"]
+    good = copy.read_bytes()
+    # the copy is not what was written
+    copy.write_bytes(good.replace(b"1", b"2", 1))
+    with pytest.raises(PlantError, match="copy_changed"):
+        bench.run_score_step(run.path, str(docs), str(src), tmp_root=scratch(tmp_path))
+    copy.unlink()
+    with pytest.raises(PlantError, match="copy_missing"):
+        bench.run_score_step(run.path, str(docs), str(src), tmp_root=scratch(tmp_path))
+    copy.write_bytes(good)
+    d_md = docs / "d.md"
+    text = d_md.read_text()
+    # other trees: another layout
+    d_md.write_text(text + "One more line that changes the size of the document.\n")
+    with pytest.raises(PlantError, match="trees_changed"):
+        bench.run_score_step(run.path, str(docs), str(src), tmp_root=scratch(tmp_path))
+    d_md.write_text(
+        text.replace("is set to", "is put to", 1) if "is set to" in text else text[::-1]
+    )
+    # same size, other bytes
+    d_md.write_bytes(text.encode("utf-8")[:-1] + b"X")
+    with pytest.raises(PlantError, match="original_changed"):
+        bench.run_score_step(run.path, str(docs), str(src), tmp_root=scratch(tmp_path))
+    d_md.write_text(text)
+    assert bench.run_score_step(
+        run.path, str(docs), str(src), tmp_root=scratch(tmp_path)
+    ).result.rows
+    assert list((tmp_path / "scratch").iterdir()) == []
+
+
+def test_a_planted_file_in_the_source_scores_in_a_copy_of_the_source(tmp_path: Path) -> None:
+    # twelve documented helpers, each defined once in b.py
+    docs, src = bulk(tmp_path)
+    before = (tree_hash(docs), tree_hash(src))
+    run = bench.run_plant_step(
+        str(docs), str(src), str(tmp_path / "out"), per_class=30, classes=["removed-definition"]
+    )
+    man = json.loads(Path(run.path).read_text())
+    assert {p["target"] for p in man["plants"]} == {"source"} and {
+        p["path"] for p in man["plants"]
+    } == {"b.py"}
+    scored = bench.run_score_step(run.path, str(docs), str(src), tmp_root=scratch(tmp_path))
+    (r7,) = scored.result.rows
+    assert (r7.planted, r7.detected, r7.moved.get("A2")) == (12, 12, 12) and r7.variants[
+        "def-gone"
+    ]["detected"] == 12
+    assert (tree_hash(docs), tree_hash(src)) == before and list(
+        (tmp_path / "scratch").iterdir()
+    ) == []
+
+
+def test_documents_inside_the_source_are_planted_and_scored_in_two_steps(tmp_path: Path) -> None:
+    import shutil
+
+    docs, src = spot_tree(tmp_path)
+    repo = tmp_path / "repo"
+    shutil.copytree(src, repo)
+    shutil.copytree(docs, repo / "docs" / "generated")
+    out = tmp_path / "out"
+    run = bench.run_plant_step(
+        str(repo / "docs" / "generated"),
+        str(repo),
+        str(out),
+        per_class=4,
+        seed=2,
+        classes=["P1", "P3", "removed-definition"],
+    )
+    before = tree_hash(repo)
+    scored = bench.run_score_step(
+        run.path, str(repo / "docs" / "generated"), str(repo), tmp_root=scratch(tmp_path)
+    )
+    assert {r.cls.key: (r.planted, r.detected) for r in scored.result.rows}["clause-same-file"] == (
+        4,
+        4,
+    )
+    assert tree_hash(repo) == before
+    with pytest.raises(PlantError, match="out_inside_input"):
+        bench.run_plant_step(
+            str(repo / "docs" / "generated"), str(repo), str(repo / "out"), per_class=1
+        )
+
+
+# ── the commands ──────────────────────────────────────────────────────────────────────────────────
+def test_the_commands_plant_then_score_and_write_the_results(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    docs, src = spot_tree(tmp_path)
+    out = tmp_path / "out"
+    assert (
+        bench.main(
+            [
+                "plant",
+                "--docs",
+                str(docs),
+                "--source",
+                str(src),
+                "--out",
+                str(out),
+                "--per-class",
+                "30",
+                "--seed",
+                "5",
+            ]
+        )
+        == 0
+    )
+    text = capsys.readouterr().out
+    sha = hashlib.sha256((out / "manifest.json").read_bytes()).hexdigest()
+    assert (
+        f"manifest.json sha256 {sha}" in text
+        and "DQP-0.4.0 plant   seed 5   per-class 30   classes 15" in text
+    )
+    assert (
+        "P1 clause-same-file: sites < 30 (24 sites): cannot meet" in text
+        and "P4  condition-dropped" in text
+    )
+    assert (
+        bench.main(
+            [
+                "score",
+                "--manifest",
+                str(out / "manifest.json"),
+                "--docs",
+                str(docs),
+                "--source",
+                str(src),
+            ]
+        )
+        == 0
+    )
+    text = capsys.readouterr().out
+    results = json.loads((out / "results.json").read_text())
+    assert (
+        results["manifest_sha256"] == sha
+        and results["tool"] == "docugen.quality.bench score"
+        and len(results["plants"]) > 40
+    )
+    assert "misses per class: k missed of n planted" in text and f"manifest sha256 {sha}" in text
+    assert (
+        "P1  clause-same-file: k=0 n=24  bound95=0.1173  sites < 30 (24 sites): cannot meet" in text
+    )
+    assert "P4  condition-dropped: k=12 n=12  bound95=1.0000  known blind spot: not a gate" in text
+    assert "wrong-identifier: k=0 n=30  bound95=0.0950" in text
+    elsewhere = tmp_path / "results-elsewhere.json"
+    assert (
+        bench.main(
+            [
+                "score",
+                "--manifest",
+                str(out / "manifest.json"),
+                "--docs",
+                str(docs),
+                "--source",
+                str(src),
+                "--json",
+                "--out",
+                str(elsewhere),
+            ]
+        )
+        == 0
+    )
+    printed = json.loads(capsys.readouterr().out)
+    assert printed == json.loads(elsewhere.read_text()) == results
+
+
+def test_the_commands_name_a_refusal_by_a_fixed_word_and_exit_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    docs, src = spot_tree(tmp_path)
+    out = tmp_path / "out"
+    assert (
+        bench.main(
+            [
+                "plant",
+                "--docs",
+                str(docs),
+                "--source",
+                str(src),
+                "--out",
+                str(out),
+                "--per-class",
+                "2",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert bench.main(["plant", "--docs", str(docs), "--source", str(src), "--out", str(out)]) == 2
+    assert capsys.readouterr().err == "docugen.quality.bench: PlantError (out_not_empty)\n"
+    (docs / "d.md").write_text((docs / "d.md").read_text() + "A line more.\n")
+    assert (
+        bench.main(
+            [
+                "score",
+                "--manifest",
+                str(out / "manifest.json"),
+                "--docs",
+                str(docs),
+                "--source",
+                str(src),
+            ]
+        )
+        == 2
+    )
+    assert capsys.readouterr().err == "docugen.quality.bench: PlantError (trees_changed)\n"
+    assert (
+        bench.main(
+            [
+                "score",
+                "--manifest",
+                str(tmp_path / "none.json"),
+                "--docs",
+                str(docs),
+                "--source",
+                str(src),
+            ]
+        )
+        == 2
+    )
+    assert capsys.readouterr().err == "docugen.quality.bench: PlantError (manifest_unreadable)\n"
+    assert (
+        bench.main(
+            [
+                "plant",
+                "--docs",
+                str(docs),
+                "--source",
+                str(src),
+                "--out",
+                str(tmp_path / "o2"),
+                "--classes",
+                "P9",
+            ]
+        )
+        == 2
+    )
+    assert capsys.readouterr().err == "docugen.quality.bench: ValueError\n"
+    for argv in (
+        ["plant", "--docs", "a", "--source", "b"],
+        ["score", "--docs", "a", "--source", "b"],
+        ["plant", "--docs", "a", "--source", "b", "--out", "c", "--per-class", "0"],
+    ):
+        with pytest.raises(SystemExit) as ei:
+            bench.main(argv)
+        assert ei.value.code == 2
+    capsys.readouterr()
+
+
+def test_the_planted_command_can_run_the_new_classes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    docs, src = spot_tree(tmp_path)
+    assert (
+        bench.main(
+            [
+                "planted",
+                "--docs",
+                str(docs),
+                "--source",
+                str(src),
+                "--per-class",
+                "30",
+                "--classes",
+                "P1,P4",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    data = json.loads(capsys.readouterr().out)
+    assert [(c["class"], c["id"]) for c in data["classes"]] == [
+        ("clause-same-file", "P1"),
+        ("condition-dropped", "P4"),
+    ]
+    assert data["version"] == "DQP-0.4.0" and data["classes"][1]["limit"] == "token_scorer"
+    assert (
+        bench.main(
+            [
+                "planted",
+                "--docs",
+                str(docs),
+                "--source",
+                str(src),
+                "--per-class",
+                "3",
+                "--classes",
+                "all",
+            ]
+        )
+        == 0
+    )
+    text = capsys.readouterr().out
+    assert (
+        "P1  clause-same-file" in text
+        and "P4  condition-dropped" in text
+        and "limit (token_scorer)" in text
+    )
+    assert (
+        bench.main(["planted", "--docs", str(docs), "--source", str(src), "--classes", "P0"]) == 2
+    )
+    assert capsys.readouterr().err == "docugen.quality.bench: ValueError\n"
+
+
+def test_nothing_of_the_trees_reaches_what_the_two_commands_print(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    docs, src = marker_tree(tmp_path)
+    out = tmp_path / "marker-out"
+    for flags in ((), ("--json",)):
+        assert (
+            bench.main(
+                [
+                    "plant",
+                    "--docs",
+                    str(docs),
+                    "--source",
+                    str(src),
+                    "--out",
+                    str(tmp_path / f"o{len(flags)}"),
+                    "--per-class",
+                    "30",
+                    "--seed",
+                    "5",
+                    *flags,
+                ]
+            )
+            == 0
+        )
+        printed = capsys.readouterr()
+        assert (
+            bench.main(
+                [
+                    "score",
+                    "--manifest",
+                    str(tmp_path / f"o{len(flags)}" / "manifest.json"),
+                    "--docs",
+                    str(docs),
+                    "--source",
+                    str(src),
+                    *flags,
+                ]
+            )
+            == 0
+        )
+        printed2 = capsys.readouterr()
+        for m in MARKERS:
+            assert (
+                m.lower() not in (printed.out + printed.err + printed2.out + printed2.err).lower()
+            ), (flags, m)
+    assert not out.exists()
+    # the manifest holds paths and numbers, as the protocol asks, and not a word of any text of the
+    # trees
+    man = (tmp_path / "o0" / "manifest.json").read_text().lower()
+    assert "frobnicate" not in man and "the wibblesnatch step" not in man and "returns" not in man
+
+
+def test_the_manifest_carries_no_text_of_the_documents_or_the_source(tmp_path: Path) -> None:
+    docs, src, out, _run = planted_out(tmp_path, per_class=30, seed=1)
+    man = (out / "manifest.json").read_text()
+    for text in (
+        "The constant",
+        "set only when",
+        "the module is loaded",
+        "helper_",
+        "Filler text",
+        "value_1",
+    ):
+        assert text not in man, text
+
+
+def test_the_same_commands_in_a_fresh_process_agree_with_the_library(tmp_path: Path) -> None:
+    docs, src = spot_tree(tmp_path)
+    args = [
+        "--docs",
+        str(docs),
+        "--source",
+        str(src),
+        "--out",
+        str(tmp_path / "c0"),
+        "--per-class",
+        "5",
+        "--seed",
+        "21",
+        "--json",
+    ]
+    r = run_cli_step("plant", args, "5", tmp_path)
+    assert r.returncode == 0, r.stderr
+    run = bench.run_plant_step(str(docs), str(src), str(tmp_path / "lib"), per_class=5, seed=21)
+    assert json.loads(r.stdout)["manifest_sha256"] == run.sha256
+    s = run_cli_step(
+        "score",
+        [
+            "--manifest",
+            str(tmp_path / "c0" / "manifest.json"),
+            "--docs",
+            str(docs),
+            "--source",
+            str(src),
+            "--json",
+        ],
+        "6",
+        tmp_path,
+    )
+    assert s.returncode == 0, s.stderr
+    assert json.loads(s.stdout) == json.loads((tmp_path / "c0" / "results.json").read_text())
+    bad = run_cli_step(
+        "score",
+        ["--manifest", str(tmp_path / "nope.json"), "--docs", str(docs), "--source", str(src)],
+        "1",
+        tmp_path,
+    )
+    assert (
+        bad.returncode == 2
+        and bad.stdout == ""
+        and bad.stderr == "docugen.quality.bench: PlantError (manifest_unreadable)\n"
+    )
+
+
+def test_a_copy_that_is_a_link_is_not_followed(tmp_path: Path) -> None:
+    docs, src, out, run = planted_out(tmp_path, per_class=2, classes=["wrong-number"])
+    first = json.loads((out / "manifest.json").read_text())["plants"][0]
+    copy = out / "plants" / first["id"] / "docs" / first["files"][0]["path"]
+    outside = tmp_path / "outside.md"
+    outside.write_bytes(copy.read_bytes())                      # the very bytes that were written
+    copy.unlink()
+    os.symlink(outside, copy)
+    with pytest.raises(PlantError, match="copy_missing"):
+        bench.run_score_step(run.path, str(docs), str(src), tmp_root=scratch(tmp_path))
+    link = tmp_path / "linked-manifest.json"
+    os.symlink(out / "manifest.json", link)
+    with pytest.raises(PlantError, match="manifest_unreadable"):
+        bench.run_score_step(str(link), str(docs), str(src))
+
+
+NEW_CLASS_WORDS = {
+    "A1a", "A1b", "A2", "A3", "A4", "B1", "B2", "B3", "C1", "C2", "measured", "not_measured",
+    "not_applicable", "absent", "docugen.quality.bench planted", "DQP-0.4.0", "DQ-0.3.1",
+    "node_read", "node_plain", "unclassified", "snake", "camel", "env", "word", "integer",
+    "cited-path", "named-path", "forward", "backward", "beyond-end", "target", "anchor",
+    "def-gone", "def-residual", "route-key", "negation", "node", "edge", "py-route", "py-cli",
+    "openapi-path", "heading", "only", "unless", "except", "when", "if"}
+NEW_CLASS_KEYS = {
+    "tool", "version", "scorer_version", "seed", "per_class", "min_planted", "max_miss_bound",
+    "confidence", "baseline", "classes", "score", "evidence", "components", "status", "k", "n",
+    "value", "number", "class", "expected", "variant_expected", "limit", "sites", "sites_below_min",
+    "planted", "rejected", "detected", "missed", "miss_rate", "upper_bound", "meets",
+    "overall_fell", "moved", "turned_not_measured", "variants", "expected_baseline", "candidates",
+    "excluded", "max_misses_allowed", "population", "statements", "cited", "testable",
+    "fully_supported", "eligible_hosts", "not_eligible", "documents", "documents_skipped",
+    "diagram_sources", "diagram_sources_skipped", "id"}
+
+
+def test_every_string_in_the_json_of_the_new_classes_is_a_fixed_word(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    docs, src = spot_tree(tmp_path)
+    assert bench.main(["planted", "--docs", str(docs), "--source", str(src), "--per-class", "3",
+                       "--classes", "all", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    values = {c.key for c in ALL_CLASSES} | {c.ident for c in ALL_CLASSES if c.ident}
+    values |= set(P.REASONS) | {x for c in ALL_CLASSES for x in c.expected}
+    values |= {c.limit for c in ALL_CLASSES if c.limit} | NEW_CLASS_WORDS
+
+    def strings(x: object) -> set[str]:
+        if isinstance(x, str):
+            return {x}
+        if isinstance(x, dict):
+            return set(x) | {s for v in x.values() for s in strings(v)}
+        if isinstance(x, list):
+            return {s for v in x for s in strings(v)}
+        return set()
+
+    seen = strings(data)
+    assert seen <= values | NEW_CLASS_KEYS, seen - values - NEW_CLASS_KEYS
+    assert {c["id"] for c in data["classes"] if "id" in c} == {"P1", "P2", "P3", "P4"}
+
+
+def test_plant_refuses_a_path_the_score_step_would_refuse_before_it_writes_anything(
+        tmp_path: Path) -> None:
+    lines = [f"The constant `value_{i:02d}` is set to {i} in the module (a.py:{i})."
+             for i in range(10, 22)]
+    docs = write_tree(tmp_path / "docs", {"odd\\name.md": "# T\n\n" + "\n\n".join(lines) + "\n"})
+    src = write_tree(tmp_path / "src", numbered_source("a.py", 40))
+    with pytest.raises(PlantError, match="unsafe_path"):
+        bench.run_plant_step(str(docs), str(src), str(tmp_path / "out"), per_class=3,
+                             classes=["wrong-number"])
+    assert not (tmp_path / "out").exists()

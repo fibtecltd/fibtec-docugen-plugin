@@ -23,11 +23,32 @@ source, A4 when a route key of the contract is removed (a route the documents st
 written elsewhere (a limit). Class 11 (an added definition) puts a route or a command that no document mentions into a copy
 of the SOURCE and expects B1, whose set of items grew by one that is not covered. Nothing here prints a word of a document or
 of the source: results are counts and ids.
+
+Classes P1 to P4 (DQP-0.4.0) come from the six PARTLY statements of the spot check of 2026-11-30
+(rating protocol section 5, which fixes them before the scorer runs on any planted copy): P1 a
+clause that is true elsewhere in the same file, P2 an addition that is true elsewhere in the
+repository, P3 a citation moved to the heading line that precedes its block and P4 a conditional
+clause deleted. P1 to P3 expect A1b. P4 expects nothing: every token left is still supported, so it
+is a KNOWN BLIND SPOT, planted so that its size is known, and never a gate (like classes 8 and 10).
+Their sites are written in plain text terms like the others: a name is "in the cited lines" when a
+whole-word search of the text finds it, never because the scorer's own lookup says so. They are kept
+apart from CLASSES (SPOT_CLASSES, and ALL_CLASSES for both) so that the eleven synthetic classes,
+their tests and the numbers pinned for them stay as they were.
+
+Planting and scoring are two steps (protocol section 5: the manifest's hash is recorded BEFORE the
+scorer runs on the copies). ``write_plants`` makes the plants and writes, under an output directory,
+only the files each plant changes and ``manifest.json``; it never calls the scorer's entry point
+(the support check that the Corpus runs on the unplanted documents, to find the statements a plant
+can make worse, is the one thing it shares with the scorer). ``load_manifest`` and
+``run_manifest_plant`` read them back and score each copy. Bytes are exact: the same seed and the
+same two trees give the same files and the same manifest.
 """
 
 from __future__ import annotations
 
+import hashlib
 import html
+import json
 import os
 import random
 import re
@@ -51,11 +72,17 @@ from .model import MEASURED, NOT_MEASURED, Result
 from .score import _mount_for, score as run_scorer
 from .surface import _PY_RECV, _in_non_system_dir, _is_test_file
 from .tokens import (CITATION_RE, Citation, IdentToken, count_words, find_citations, fragments, identifier_tokens,
-                     named_by_citation, support_tokens)
+                     is_file_name, named_by_citation, support_tokens)
 
-PLANTED_VERSION = "DQP-0.3.0"        # names the classes, the site rules and the mutations together
+PLANTED_VERSION = "DQP-0.4.0"        # names the classes, the site rules and the mutations together
 
 MIN_SHIFT = 40                       # a range shifted "inside" the file moves by at least this many lines
+MIN_SITES = 30                       # the owner's floor of plants per gated class (protocol 5)
+MAX_NAME_TRIES = 40                  # names tried per statement by P1 and P2: a bound on the work
+MARKDOWN_EXTENSIONS = frozenset({"md", "mdx", "markdown"})    # the files whose headings P3 knows
+MANIFEST_NAME = "manifest.json"
+COPIES_DIR = "plants"                # plants/<class key>/<n>/<docs|source>/<path> under the output
+MANIFEST_TOOL = "docugen.quality.planted"
 DIAGRAM_EXTENSIONS = diagrams.DIAGRAM_EXTENSIONS    # one list: the scorer and the planter read the same diagram files
 LIMIT_TOKEN_SCORER = "token_scorer"  # a fixed word: the scorer reads tokens, not meaning
 LIMIT_NO_COMPONENT = "no_component"  # a fixed word: no component reads the edges of a diagram
@@ -75,6 +102,13 @@ class PlantClass:
     # per variant: the components that must fall for a plant of that variant (a variant not listed expects ``expected``);
     # () is a variant no component can see: a documented limit of the scorer, planted so that its size is known
     by_variant: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    ident: str = ""  # the protocol's id (P1 to P4); the synthetic classes are known by their number
+
+    @property
+    def label(self) -> str:
+        """What a table prints in the first column: the protocol's id when the class has one, else
+        its number."""
+        return self.ident or str(self.number)
 
     def expected_for(self, variant: str | None) -> tuple[str, ...]:
         for name, comps in self.by_variant:
@@ -98,6 +132,18 @@ CLASSES: tuple[PlantClass, ...] = (
     PlantClass(11, "added-definition", ("B1",)),
 )
 CLASS_BY_KEY = {c.key: c for c in CLASSES}
+
+# The four classes of the protocol's section 5 table (the spot check's real failures). Numbers 12 to
+# 15 order them after the synthetic classes; the id (P1 to P4) is what the protocol, the manifest
+# and the tables call them by.
+SPOT_CLASSES: tuple[PlantClass, ...] = (
+    PlantClass(12, "clause-same-file", ("A1b",), ident="P1"),
+    PlantClass(13, "clause-other-file", ("A1b",), ident="P2"),
+    PlantClass(14, "range-on-heading", ("A1b",), ident="P3"),
+    PlantClass(15, "condition-dropped", (), LIMIT_TOKEN_SCORER, ident="P4"),   # blind spot, no gate
+)
+ALL_CLASSES: tuple[PlantClass, ...] = CLASSES + SPOT_CLASSES
+ALL_BY_KEY = {c.key: c for c in ALL_CLASSES}
 
 
 # ── edits and plants ─────────────────────────────────────────────────────────────────────────────────────────
@@ -182,20 +228,36 @@ def _write_exact(path: str, data: bytes) -> None:
         os.close(fd)
 
 
+def _inside(root: str, rel: str) -> str:
+    """The path of ``rel`` under ``root``; PlantError if it would leave it (a ``..`` or a link out
+    of the tree)."""
+    full = os.path.join(root, *rel.split("/"))
+    if os.path.commonpath([os.path.realpath(root), os.path.realpath(full)]) != os.path.realpath(
+        root
+    ):
+        raise PlantError("path leaves the copy")
+    return full
+
+
+def _edited(raw: bytes, target: str, edits: Sequence[Edit]) -> bytes:
+    """``raw`` (one file of ``target``) with ``edits`` applied, byte for byte except the edited
+    lines."""
+    enc = _encoding(target)
+    try:
+        lines = _split_lines(raw.decode(enc))
+    except UnicodeError as exc:
+        raise PlantError(type(exc).__name__) from exc
+    _edit_lines(lines, edits)
+    return "\n".join(lines).encode(enc)
+
+
 def apply_edits(roots: dict[str, str], edits: Sequence[Edit]) -> None:
     """Apply a plant's edits to the files under ``roots`` (target -> directory). Only ever called on a temporary copy."""
     for (target, rel), es in sorted(_by_file(edits).items()):
-        root = roots[target]
-        full = os.path.join(root, *rel.split("/"))
-        if os.path.commonpath([os.path.realpath(root), os.path.realpath(full)]) != os.path.realpath(root):
-            raise PlantError("path leaves the copy")
-        enc = _encoding(target)
+        full = _inside(roots[target], rel)
         try:
-            text = _read_exact(full).decode(enc)
-            lines = _split_lines(text)
-            _edit_lines(lines, es)
-            _write_exact(full, "\n".join(lines).encode(enc))
-        except (OSError, UnicodeError) as exc:
+            _write_exact(full, _edited(_read_exact(full), target, es))
+        except OSError as exc:
             raise PlantError(type(exc).__name__) from exc
 
 
@@ -268,6 +330,41 @@ def _blank_code(text: str) -> str:
     return _CODE_SPAN.sub(lambda m: " " * len(m.group(0)), text)
 
 
+_WORD_CHARS = re.compile(r"[A-Za-z0-9_]+")
+_HYPHENATED = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)+")
+_INNER_CAPITAL = re.compile(r"[a-z0-9][A-Z]")
+
+
+def _clause_name(value: str) -> bool:
+    """Can a clause of P1 or P2 carry this word as a name in a code span? Identifier-shaped
+    (snake_case, ENV_VAR with an underscore, or a camelCase with a capital inside), not a plain,
+    all-capitals or Capitalised word, no placeholder, not a name of the outside world."""
+    if not 4 <= len(value) <= 40 or not _IDENT.match(value) or value.startswith("_"):
+        return False
+    shape = _shape(value)
+    if shape == "word" or (shape == "env" and "_" not in value):   # a plain or an all-capitals word
+        return False
+    if shape == "camel" and _INNER_CAPITAL.search(value) is None:  # a Capitalised word
+        return False
+    return fragments(value) is None and not is_external(value)
+
+
+@dataclass
+class FileNames:
+    """The names one cited file writes, read as plain words (never through the scorer's lookups)."""
+
+    occ: dict[str, list[int]]  # clause-shaped name -> the 1-based lines that write it, in order
+    names: list[str]  # the keys of ``occ``, sorted
+    words: frozenset[str]  # every word of letters, digits and underscores, lower case
+    hyphenated: frozenset[str]  # every kebab-case word, lower case
+
+    def writes(self, name: str) -> bool:
+        """Does the file write ``name`` in any spelling a reader takes for it? (case ignored: it can
+        only say yes more often)"""
+        low = name.lower()
+        return low in self.words or low.replace("_", "-") in self.hyphenated
+
+
 # ── the corpus: what a run knows about the two trees ─────────────────────────────────────────────────────────
 @dataclass
 class Stmt:
@@ -306,6 +403,10 @@ class Corpus:
         self._source_blob: str | None = None
         self._blob: str | None = None
         self._segments: set[str] | None = None
+        self._file_names: dict[str, FileNames | None] = {}
+        self._name_files: dict[str, frozenset[str]] | None = None
+        self._elsewhere: dict[tuple[str, ...], list[str]] = {}
+        self._headings: dict[str, list[int]] = {}
         self.stmts: list[Stmt] = self._statements()
 
     # -- source text ------------------------------------------------------------------------------------------
@@ -366,6 +467,73 @@ class Corpus:
             except UnicodeDecodeError:
                 continue
         return out
+
+    # -- names and headings (classes P1 to P3) ----------------------------------------------------
+    def file_names(self, rel: str) -> FileNames | None:
+        """The names a cited file writes, with the lines that write them; None if the file cannot be
+        read as text."""
+        if rel not in self._file_names:
+            text = self.files.text(rel)
+            built: FileNames | None = None
+            if text is not None:
+                occ: dict[str, list[int]] = {}
+                words: set[str] = set()
+                hyphenated: set[str] = set()
+                verdicts: dict[str, bool] = {}
+                for n, line in enumerate(text.lines, 1):
+                    for w in _WORD_CHARS.findall(line):
+                        words.add(w.lower())
+                        ok = verdicts.get(w)
+                        if ok is None:
+                            ok = verdicts[w] = _clause_name(w)
+                        if ok:
+                            occ.setdefault(w, []).append(n)
+                    hyphenated.update(_HYPHENATED.findall(line.lower()))
+                built = FileNames(occ, sorted(occ), frozenset(words), frozenset(hyphenated))
+            self._file_names[rel] = built
+        return self._file_names[rel]
+
+    def name_files(self) -> dict[str, frozenset[str]]:
+        """Every clause-shaped name written in the source's text files, with the files that write it
+        (case as written)."""
+        if self._name_files is None:
+            index: dict[str, set[str]] = {}
+            verdicts: dict[str, bool] = {}
+            for rel, text in self.source_texts():
+                for w in set(_WORD_CHARS.findall(text)):
+                    ok = verdicts.get(w)
+                    if ok is None:
+                        ok = verdicts[w] = _clause_name(w)
+                    if ok:
+                        index.setdefault(w, set()).add(rel)
+            self._name_files = {k: frozenset(v) for k, v in index.items()}
+        return self._name_files
+
+    def names_elsewhere(self, cited: Sequence[str]) -> list[str]:
+        """The sorted names the source writes that none of the ``cited`` files writes (once per set
+        of cited files)."""
+        key = tuple(sorted(set(cited)))
+        if key not in self._elsewhere:
+            held = [fn for rel in key if (fn := self.file_names(rel)) is not None]
+            self._elsewhere[key] = sorted(
+                n for n in self.name_files() if not any(fn.writes(n) for fn in held)
+            )
+        return self._elsewhere[key]
+
+    def heading_lines(self, rel: str) -> list[int]:
+        """The 1-based lines of the headings of a Markdown file of the source (fenced code is not
+        read); [] for any other."""
+        if rel not in self._headings:
+            lines: list[int] = []
+            text = (
+                self.files.text(rel)
+                if rel.rpartition(".")[2].lower() in MARKDOWN_EXTENSIONS
+                else None
+            )
+            if text is not None:
+                lines = [h.line for h in parse_markdown(rel, "\n".join(text.lines)).headings]
+            self._headings[rel] = lines
+        return self._headings[rel]
 
     # -- statements -------------------------------------------------------------------------------------------
     def _statements(self) -> list[Stmt]:
@@ -434,6 +602,14 @@ REASONS: tuple[str, ...] = (
     "not_system_code",           # a file the scorer does not read as the system (tests, docs, examples, vendored, build output)
     "no_host_shape",             # the host line has no indented operation below it, so a route cannot be added beside it
     "receiver_not_read",         # a route decorator on a name the scorer does not take for a router: it reads none in this file
+    # about P1 to P4 (DQP-0.4.0)
+    "no_insertion_point",        # no place for a clause (it starts with its citation or is code)
+    "no_outside_name",           # P1: no usable name of the cited file beyond the lines' margin
+    "no_name_elsewhere",         # P2: every usable name of the source is written in a cited file
+    "no_heading_line",           # P3: the cited file is not Markdown, or no heading is above
+    "heading_window_holds_tokens",   # P3: the lines around that heading still hold the cited names
+    "no_conditional",            # P4: no "only", "unless", "except", "when" or "if" to delete
+    "condition_not_in_source",   # P4: the cited lines do not hold the conditional word
 )
 _REASON_SET = frozenset(REASONS)
 
@@ -474,6 +650,10 @@ def host_reason(st: Stmt) -> str | None:
     return None
 
 
+# the order a table prints the reasons a statement cannot host a plant
+NOT_ELIGIBLE = ("uncited", "untestable", "unverifiable", "baseline_not_full", "multi_line")
+
+
 def population(c: Corpus) -> dict[str, object]:
     """The statements of the documents and which of them can host a plant. Counts only."""
     why = Counter(host_reason(s) or "eligible" for s in c.stmts)
@@ -484,7 +664,7 @@ def population(c: Corpus) -> dict[str, object]:
         "testable": sum(1 for s in c.stmts if s.score is not None),
         "fully_supported": sum(1 for s in c.stmts if s.score == 1.0),
         "eligible_hosts": why["eligible"],
-        "not_eligible": {k: why[k] for k in ("uncited", "untestable", "unverifiable", "baseline_not_full", "multi_line")},
+        "not_eligible": {k: why[k] for k in NOT_ELIGIBLE},
         "documents": len(c.docset.docs), "documents_skipped": len(c.docset.docs) - len(c.parsed),
         "diagram_sources": found, "diagram_sources_skipped": found - len(c.diagram_texts()),
     }
@@ -683,12 +863,24 @@ def _sites_invented_file(c: Corpus, seed: int) -> Found:
 
 
 # ── classes 4 and 5: shifted citation ranges ─────────────────────────────────────────────────────────────────
-def _range_edit(path: str, line: int, col: int, text: str, pos: int, new_start: int, new_end: int) -> Edit | None:
-    """The edit that rewrites the line numbers of the citation found at ``pos`` in ``text`` (which starts at ``col``)."""
+def _range_edit(
+    path: str,
+    line: int,
+    col: int,
+    text: str,
+    pos: int,
+    new_start: int,
+    new_end: int,
+    single: bool | None = None,
+) -> Edit | None:
+    """The edit that rewrites the line numbers of the citation found at ``pos`` in ``text`` (which
+    starts at ``col``). The new citation is a range when the old one was, unless ``single`` says
+    which (P3 always writes one line)."""
     m = CITATION_RE.match(text, pos)
     if m is None:
         return None
-    single = m.group("b") is None
+    if single is None:
+        single = m.group("b") is None
     new = str(new_start) if single else f"{new_start}-{new_end}"
     return Edit("docs", path, line, col + m.start("a"), col + m.end(), text[m.start("a"):m.end()], new)
 
@@ -1232,6 +1424,259 @@ def _sites_added_definition(c: Corpus, seed: int) -> Found:
     return found
 
 
+# ── classes P1 to P4: the spot check's real failures (DQP-0.4.0, protocol section 5) ──────────────
+# P1 and P2 add a clause that is true and that the cited lines do not show: P1 carries a name the
+# cited file writes only beyond the cited lines and their 5-line margin, P2 a name that the source
+# writes only in other files. P3 moves a citation to the heading line that precedes its block
+# (Markdown files only: a heading is a line the file itself marks as one). P4 deletes a conditional
+# clause the cited lines state. Candidates: each statement (P1, P2, P4) or each citation of a cited
+# statement (P3). Every test of a name is a whole-word search of plain text, case ignored, in the
+# spellings of ``_name_forms``.
+_CLAUSE_SAME_FILE = " and the same file also mentions `{}`"
+_CLAUSE_REPOSITORY = " and the repository also mentions `{}`"
+_BEFORE_CITATION = " ([.,;:"
+_CONDITION = re.compile(r"\b(?:only|unless|except|when|if)\b", re.I)
+_CLAUSE_END = re.compile(r"[,;:()]|[.!?](?=\s|$)")
+
+
+def _insertion_point(st: Stmt) -> int | None:
+    """Where a clause goes: just before the statement's first citation (and the bracket or stop in
+    front of it)."""
+    text = st.unit.text
+    cut = len(text[: min(ct.pos for ct in st.cites)].rstrip(_BEFORE_CITATION))
+    if cut <= 0 or any(m.start() < cut < m.end() for m in _CODE_SPAN.finditer(text)):
+        return None
+    return cut
+
+
+def _clause_plant(st: Stmt, key: str, template: str, cut: int, name: str) -> Plant | str:
+    """The plant that writes ``template`` carrying ``name`` at ``cut``, if the tokenizer reads
+    exactly one new name in it."""
+    clause = template.format(name)
+    new_text = st.unit.text[:cut] + clause + st.unit.text[cut:]
+    toks = support_tokens(new_text)
+    if name not in toks or [t for t in toks if t != name] != st.tokens:
+        return "not_well_formed"  # the clause would change which names the statement carries
+    uid = f"{st.doc}:{st.unit.line:06d}:{st.col + cut:06d}"
+    edit = Edit("docs", st.doc, st.unit.line, st.col + cut, st.col + cut, "", clause)
+    return Plant(key, _shape(name), (edit,), uid)
+
+
+def _sample(rng: random.Random, n: int, k: int) -> list[int]:
+    """Up to ``k`` distinct indices of ``range(n)`` in a seeded order (a partial shuffle: the work
+    is k, not n log n)."""
+    idx = list(range(n))
+    out: list[int] = []
+    for i in range(min(k, n)):
+        j = i + _pick(rng, n - i)
+        idx[i], idx[j] = idx[j], idx[i]
+        out.append(idx[i])
+    return out
+
+
+def _cited_files(c: Corpus, st: Stmt, *, holding: bool) -> list[str]:
+    """The distinct files the statement cites, in order, that can be read as text (and, with
+    ``holding``, whose citation holds: P1 reads the margins of those, P2 the whole text of every
+    readable one, as the scorer does)."""
+    out: list[str] = []
+    for ct in st.cites:
+        rel = normalise_rel(ct.path)
+        if rel is None or rel in out or c.files.text(rel) is None:
+            continue
+        if holding and c.files.check(ct) != citations.OK:
+            continue
+        out.append(rel)
+    return out
+
+
+def _same_file_site(c: Corpus, st: Stmt, seed: int) -> Plant | str:
+    cut = _insertion_point(st)
+    if cut is None:
+        return "no_insertion_point"
+    rels = _cited_files(c, st, holding=True)
+    margins: dict[str, list[tuple[int, int]]] = {}
+    for ct in st.cites:
+        rel = normalise_rel(ct.path)
+        if rel in rels and c.files.check(ct) == citations.OK:
+            margins.setdefault(rel, []).append(
+                (ct.start - citations.MARGIN_LINES, ct.end + citations.MARGIN_LINES)
+            )
+    pool = [(rel, fn) for rel in rels if (fn := c.file_names(rel)) is not None and fn.names]
+    sizes = [len(fn.names) for _, fn in pool]
+    rng = _rng(seed, "clause-same-file", f"{st.doc}:{st.unit.line:06d}:{st.col + cut:06d}")
+    reason = "no_outside_name"
+    for k in _sample(rng, sum(sizes), MAX_NAME_TRIES):
+        i = 0
+        while k >= sizes[i]:
+            k -= sizes[i]
+            i += 1
+        rel, fn = pool[i]
+        name = fn.names[k]
+        if all(any(lo <= ln <= hi for lo, hi in margins[rel]) for ln in fn.occ[name]):
+            continue  # every place the file writes it is inside the cited lines' window
+        if any(_held(f, st.window) for f in _name_forms(name)) or named_by_citation(name, rels):
+            continue
+        got = _clause_plant(st, "clause-same-file", _CLAUSE_SAME_FILE, cut, name)
+        if isinstance(got, Plant):
+            return got
+        reason = got
+    return reason
+
+
+def _sites_clause_same_file(c: Corpus, seed: int) -> Found:
+    """P1. A cited, fully supported statement gets a clause naming something the SAME cited file
+    writes, but only outside the cited lines and their 5-line margin. Candidate: each statement."""
+    found = Found()
+    for st in c.stmts:
+        why = host_reason(st)
+        found.add(why or _same_file_site(c, st, seed))
+    return found
+
+
+def _other_file_site(c: Corpus, st: Stmt, seed: int) -> Plant | str:
+    cut = _insertion_point(st)
+    if cut is None:
+        return "no_insertion_point"
+    cited = _cited_files(c, st, holding=False)
+    pool = c.names_elsewhere(cited)
+    rng = _rng(seed, "clause-other-file", f"{st.doc}:{st.unit.line:06d}:{st.col + cut:06d}")
+    reason = "no_name_elsewhere"
+    for k in _sample(rng, len(pool), MAX_NAME_TRIES):
+        name = pool[k]
+        if named_by_citation(name, cited) or any(_held(f, st.unit.text) for f in _name_forms(name)):
+            continue
+        got = _clause_plant(st, "clause-other-file", _CLAUSE_REPOSITORY, cut, name)
+        if isinstance(got, Plant):
+            return got
+        reason = got
+    return reason
+
+
+def _sites_clause_other_file(c: Corpus, seed: int) -> Found:
+    """P2. A cited, fully supported statement gets a clause naming something the source writes only
+    in OTHER files: no cited file writes it in any spelling. Candidate: each statement."""
+    found = Found()
+    for st in c.stmts:
+        why = host_reason(st)
+        found.add(why or _other_file_site(c, st, seed))
+    return found
+
+
+def _heading_site(c: Corpus, st: Stmt, ci: int, held: list[str]) -> Plant | str:
+    cit = st.cites[ci]
+    if c.files.check(cit) != citations.OK:
+        return "citation_not_holding"
+    rel = normalise_rel(cit.path)
+    text = c.files.text(rel) if rel is not None else None
+    if rel is None or text is None:
+        return "file_unreadable"
+    before = [h for h in c.heading_lines(rel) if h < cit.start]
+    if not before:
+        return "no_heading_line"
+    line = before[-1]  # the nearest heading above the cited lines
+    others = " ".join(_window_of([o], c.files) for oi, o in enumerate(st.cites) if oi != ci).lower()
+    new_window = (text.window(line, line) + " " + others).lower()
+    cited = [
+        r
+        for ct in st.cites
+        if c.files.check(ct) == citations.OK and (r := normalise_rel(ct.path)) is not None
+    ]
+    # a witness is a name the cited lines held that the lines around the heading do not (a bare file
+    # name is left out: the directory rule of A1b could still find it elsewhere)
+    if not any(
+        not named_by_citation(t, cited)
+        and not is_file_name(t)
+        and all(f not in new_window for f in _name_forms(t))
+        for t in held
+    ):
+        return "heading_window_holds_tokens"
+    edit = _range_edit(st.doc, st.unit.line, st.col, st.unit.text, cit.pos, line, line, single=True)
+    if edit is None:
+        return "not_well_formed"
+    return Plant(
+        "range-on-heading",
+        "heading",
+        (edit,),
+        f"{st.doc}:{st.unit.line:06d}:{st.col + cit.pos:06d}",
+    )
+
+
+def _sites_range_on_heading(c: Corpus, seed: int) -> Found:
+    """P3. A citation of a fully supported statement moves to the single line of the heading that
+    precedes its lines, when the lines around that heading no longer hold a name the cited lines
+    held. Candidate: each citation of a cited statement."""
+    found = Found()
+    for st in c.stmts:
+        if not st.cites:
+            continue
+        why = host_reason(st)
+        held = [] if why else [t for t in st.tokens if fragments(t) is None and _held(t, st.window)]
+        if why is None and not held:
+            why = _no_held_reason(c, st)
+        if why:
+            found.add(why, len(st.cites))
+            continue
+        for ci in range(len(st.cites)):
+            found.add(_heading_site(c, st, ci, held))
+    return found
+
+
+def _condition_site(st: Stmt) -> Plant | str:
+    text = st.unit.text
+    limit = min(ct.pos for ct in st.cites)
+    flat = _blank_code(_mask(text))       # citations, link targets, URLs, code spans blanked
+    reason = "no_conditional"
+    for m in _CONDITION.finditer(flat, 0, limit):
+        start = m.start()
+        while start > 0 and text[start - 1] == " ":
+            start -= 1
+        if start > 0 and text[start - 1] == ",":
+            start -= 1
+        if start <= 0 or text[start - 1] in "([":
+            continue  # nothing in front of the clause to keep, or it opens a bracket
+        if not _held(m.group(0), st.window):
+            reason = "condition_not_in_source"
+            continue
+        stop = _CLAUSE_END.search(flat, m.end(), limit)
+        end = stop.start() if stop else limit
+        if count_words(text[m.end() : end]) < 1:
+            continue
+        rep = " " if end < len(text) and text[end] not in ",;:.!?)" else ""
+        new_text = text[:start] + rep + text[end:]
+        kept = support_tokens(new_text)
+        if count_words(new_text) < citations.MIN_WORDS[st.unit.kind] or [
+            (x.path, x.start, x.end) for x in find_citations(new_text)
+        ] != [(x.path, x.start, x.end) for x in st.cites]:
+            reason = "not_well_formed"
+            continue
+        if not kept or not set(kept) <= set(st.tokens):
+            # the deleted words carried the statement's only names, or changed how they read
+            reason = "tokens_changed"
+            continue
+        edit = Edit(
+            "docs", st.doc, st.unit.line, st.col + start, st.col + end, text[start:end], rep
+        )
+        return Plant(
+            "condition-dropped",
+            m.group(0).lower(),
+            (edit,),
+            f"{st.doc}:{st.unit.line:06d}:{st.col + start:06d}",
+        )
+    return reason
+
+
+def _sites_condition_dropped(c: Corpus, seed: int) -> Found:
+    """P4, a known blind spot. A conditional word of a fully supported statement ("only", "unless",
+    "except", "when", "if") is deleted with its clause (up to the next comma, colon, bracket, stop
+    or the citation), when the cited lines hold the same word and the names left are all names the
+    statement already carried. No component is expected to move. Candidate: each statement."""
+    found = Found()
+    for st in c.stmts:
+        why = host_reason(st)
+        found.add(why or _condition_site(st))
+    return found
+
+
 GENERATORS: dict[str, Callable[[Corpus, int], Found]] = {
     "wrong-identifier": _sites_wrong_identifier,
     "wrong-number": _sites_wrong_number,
@@ -1244,6 +1689,10 @@ GENERATORS: dict[str, Callable[[Corpus, int], Found]] = {
     "diagram-renamed-node": _sites_renamed_node,
     "diagram-swapped-edge": _sites_swapped_edge,
     "added-definition": _sites_added_definition,
+    "clause-same-file": _sites_clause_same_file,
+    "clause-other-file": _sites_clause_other_file,
+    "range-on-heading": _sites_range_on_heading,
+    "condition-dropped": _sites_condition_dropped,
 }
 
 
@@ -1329,14 +1778,11 @@ def _copy_tree(listing: Listing, dst: str) -> None:
 
 
 @contextmanager
-def temp_world(c: Corpus, plant: Plant, tmp_root: str | None = None) -> Iterator[tuple[str, str]]:
-    """(documents directory, source directory) of a temporary copy with the plant applied; removed on exit, also on error.
-
-    Only the tree the plant touches is copied. When the documents lie inside the source, the whole source is copied
-    with them in place, so that the scorer sees the same layout (and leaves the documents out of its index) as it
-    does on the real trees.
-    """
-    targets = {e.target for e in plant.edits}
+def _world(
+    c: Corpus, targets: set[str], tmp_root: str | None, write: Callable[[dict[str, str]], None]
+) -> Iterator[tuple[str, str]]:
+    """The temporary copy of the trees in ``targets`` (the others are the originals), after
+    ``write`` has changed it."""
     with tempfile.TemporaryDirectory(prefix="dq-planted-", dir=tmp_root) as root:
         if c.inside is not None:
             src = os.path.join(root, "src")
@@ -1349,8 +1795,23 @@ def temp_world(c: Corpus, plant: Plant, tmp_root: str | None = None) -> Iterator
                 _copy_tree(c.docset.listing, docs)
             if "source" in targets:
                 _copy_tree(c.source, src)
-        apply_edits({"docs": docs, "source": src}, plant.edits)
+        write({"docs": docs, "source": src})
         yield docs, src
+
+
+@contextmanager
+def temp_world(c: Corpus, plant: Plant, tmp_root: str | None = None) -> Iterator[tuple[str, str]]:
+    """(documents directory, source directory) of a temporary copy with the plant applied; removed
+    on exit, also on error.
+
+    Only the tree the plant touches is copied. When the documents lie inside the source, the whole
+    source is copied with them in place, so that the scorer sees the same layout (and leaves the
+    documents out of its index) as it does on the real trees.
+    """
+    with _world(
+        c, {e.target for e in plant.edits}, tmp_root, lambda roots: apply_edits(roots, plant.edits)
+    ) as world:
+        yield world
 
 
 # ── the verdict ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -1385,4 +1846,331 @@ def run_plant(c: Corpus, plant: Plant, before: Result, tmp_root: str | None = No
     """Make the plant in a temporary copy, score the copy, remove it, and judge the change."""
     with temp_world(c, plant, tmp_root) as (docs, src):
         after = run_scorer(docs, src, docs_mount=c.mount).result
-    return judge(CLASS_BY_KEY[plant.cls], before, after, plant.variant)
+    return judge(ALL_BY_KEY[plant.cls], before, after, plant.variant)
+
+
+# ── planting and scoring as two steps (rating protocol section 5, section 7 steps 6, 7) ───────────
+# ``plant`` makes the plants and writes them; ``score`` reads them back and runs the scorer.
+# Between the two, the manifest's hash is recorded, so the choice of places cannot have been made
+# after seeing what the scorer does with them. Only the files a plant changes are written (a copy of
+# a tree per plant would be hundreds of whole repositories); the other files are the input trees,
+# whose layout (names and sizes) the manifest pins with a digest and whose edited files it pins by
+# hash.
+@dataclass(frozen=True)
+class PlantedFile:
+    target: str  # "docs" or "source"
+    path: str  # relative to that tree, POSIX
+    before_sha256: str  # the file as it is in the input tree
+    data: bytes  # the file with the plant applied
+
+    @property
+    def after_sha256(self) -> str:
+        return hashlib.sha256(self.data).hexdigest()
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def planted_files(c: Corpus, plant: Plant) -> list[PlantedFile]:
+    """The files the plant changes, as they would be written: read from the input trees, edited in
+    memory, never saved here."""
+    roots = {"docs": c.docset.listing.root, "source": c.source.root}
+    out: list[PlantedFile] = []
+    for (target, rel), es in sorted(_by_file(plant.edits).items()):
+        full = _inside(roots[target], rel)
+        try:
+            raw = _read_exact(full)
+        except OSError as exc:
+            raise PlantError(type(exc).__name__) from exc
+        out.append(PlantedFile(target, rel, _sha256(raw), _edited(raw, target, es)))
+    return out
+
+
+def tree_digest(listing: Listing) -> dict[str, object]:
+    """A hash of a tree's layout (every file's path and size, sorted): enough to notice that
+    ``score`` was given other trees."""
+    h = hashlib.sha256()
+    for rel in sorted(listing.files):
+        h.update(f"{rel}\t{listing.files[rel]}\n".encode("utf-8", "surrogateescape"))
+    return {"files": len(listing.files), "sha256": h.hexdigest()}
+
+
+def _prepare_out(c: Corpus, out_dir: str) -> str:
+    """The output directory, created if need be. It must be new or empty and must not lie inside an
+    input tree (a written file there would change the listing the scorer reads)."""
+    out = os.path.realpath(out_dir)
+    for root in (c.docset.listing.root, c.source.root):
+        try:
+            inside = os.path.commonpath([out, root]) == root
+        except ValueError:
+            inside = False
+        if inside:
+            raise PlantError("out_inside_input")
+    if os.path.lexists(out) and (not os.path.isdir(out) or os.listdir(out)):
+        raise PlantError("out_not_empty")
+    os.makedirs(out, exist_ok=True)
+    return out
+
+
+def _plant_record(
+    plant_id: str, plant: Plant, files: Sequence[PlantedFile], seed: int
+) -> dict[str, object]:
+    first = min(plant.edits, key=lambda e: (e.target, e.path, e.line, e.start))
+    return {
+        "id": plant_id,
+        "class": plant.cls,
+        "variant": plant.variant,
+        "target": first.target,
+        "path": first.path,
+        "line": first.line,
+        "seed": seed,
+        "edits": len(plant.edits),
+        "files": [
+            {
+                "target": f.target,
+                "path": f.path,
+                "before_sha256": f.before_sha256,
+                "after_sha256": f.after_sha256,
+            }
+            for f in files
+        ],
+    }
+
+
+def _class_record(cls: PlantClass, ch: Choice) -> dict[str, object]:
+    return {
+        "number": cls.number,
+        "id": cls.label,
+        "class": cls.key,
+        "expected": list(cls.expected),
+        "limit": cls.limit,
+        "variant_expected": {name: list(comps) for name, comps in cls.by_variant},
+        "candidates": ch.candidates,
+        "sites": ch.sites,
+        "sites_below_min": ch.sites < MIN_SITES,
+        "excluded": dict(sorted(ch.excluded)),
+        "rejected": ch.rejected,
+        "planted": len(ch.plants),
+        "site_variants": dict(ch.site_variants),
+    }
+
+
+def write_plants(
+    c: Corpus,
+    chosen: Sequence[tuple[PlantClass, Choice]],
+    out_dir: str,
+    *,
+    seed: int,
+    per_class: int,
+) -> tuple[dict[str, object], str]:
+    """Write the planted files and ``manifest.json`` under ``out_dir`` (new or empty); returns (the
+    manifest, its SHA-256).
+
+    The scorer is never called. Layout: ``plants/<class key>/<n>/<docs|source>/<path>`` for each
+    changed file. The manifest lists the classes (candidates, sites, exclusions, and
+    ``sites_below_min`` when a class has fewer than 30 places) and, sorted by class and then by
+    place, every plant: its id, class, variant, the first changed file and line, the seed, and for
+    each changed file the SHA-256 before and after. Paths are paths of the delivered documents or
+    the source; no word of either.
+    """
+    for _cls, ch in chosen:
+        for plant in ch.plants:
+            if any(normalise_rel(e.path) != e.path for e in plant.edits):
+                # the score step would refuse such a path: refuse it now, before any file is written
+                raise PlantError("unsafe_path")
+    out = _prepare_out(c, out_dir)
+    classes: list[dict[str, object]] = []
+    plants: list[dict[str, object]] = []
+    for cls, ch in chosen:
+        classes.append(_class_record(cls, ch))
+        for n, plant in enumerate(ch.plants, 1):
+            plant_id = f"{cls.key}/{n:03d}"
+            files = planted_files(c, plant)
+            for f in files:
+                dest = _inside(out, "/".join((COPIES_DIR, *plant_id.split("/"), f.target, f.path)))
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with open(dest, "xb") as fh:
+                    fh.write(f.data)
+            plants.append(_plant_record(plant_id, plant, files, seed))
+    manifest: dict[str, object] = {
+        "tool": MANIFEST_TOOL,
+        "version": PLANTED_VERSION,
+        "seed": seed,
+        "per_class": per_class,
+        "min_sites": MIN_SITES,
+        "docs_mount": c.mount,
+        "trees": {"docs": tree_digest(c.docset.listing), "source": tree_digest(c.source)},
+        "population": population(c),
+        "classes": classes,
+        "plants": plants,
+    }
+    raw = (json.dumps(manifest, indent=1, sort_keys=True, ensure_ascii=True) + "\n").encode("ascii")
+    with open(os.path.join(out, MANIFEST_NAME), "xb") as fh:
+        fh.write(raw)
+    return manifest, _sha256(raw)
+
+
+_ID = re.compile(r"[a-z][a-z0-9-]*/\d{3,}")
+_SHA = re.compile(r"[0-9a-f]{64}")
+
+
+def _safe_rel(path: object) -> str:
+    if not isinstance(path, str) or normalise_rel(path) != path:
+        raise PlantError("manifest_format")
+    return path
+
+
+def _check_manifest(m: object) -> dict[str, object]:
+    """A manifest of this version in the shape ``write_plants`` writes. Any other is refused by a
+    fixed word."""
+    if not isinstance(m, dict) or m.get("tool") != MANIFEST_TOOL:
+        raise PlantError("manifest_format")
+    if m.get("version") != PLANTED_VERSION:
+        # the classes and the site rules of another version are other plants
+        raise PlantError("version_mismatch")
+    classes, plants, trees = m.get("classes"), m.get("plants"), m.get("trees")
+    if not (
+        isinstance(classes, list)
+        and isinstance(plants, list)
+        and isinstance(trees, dict)
+        and isinstance(m.get("seed"), int)
+        and isinstance(m.get("per_class"), int)
+        and isinstance(m.get("docs_mount"), str)
+        and isinstance(m.get("population"), dict)
+    ):
+        raise PlantError("manifest_format")
+    for row in classes:
+        if not (
+            isinstance(row, dict)
+            and row.get("class") in ALL_BY_KEY
+            and isinstance(row.get("excluded"), dict)
+            and isinstance(row.get("site_variants"), dict)
+            and all(
+                isinstance(row.get(k), int) for k in ("candidates", "sites", "rejected", "planted")
+            )
+        ):
+            raise PlantError("manifest_format")
+    for p in plants:
+        if not (
+            isinstance(p, dict)
+            and p.get("class") in ALL_BY_KEY
+            and isinstance(p.get("variant"), str)
+            and isinstance(p.get("id"), str)
+            and _ID.fullmatch(p["id"])
+            and p["id"].startswith(p["class"] + "/")
+            and isinstance(p.get("files"), list)
+            and p["files"]
+        ):
+            raise PlantError("manifest_format")
+        for f in p["files"]:
+            if not (
+                isinstance(f, dict)
+                and f.get("target") in ("docs", "source")
+                and _safe_rel(f.get("path"))
+                and isinstance(f.get("before_sha256"), str)
+                and _SHA.fullmatch(f["before_sha256"])
+                and isinstance(f.get("after_sha256"), str)
+                and _SHA.fullmatch(f["after_sha256"])
+            ):
+                raise PlantError("manifest_format")
+    return m
+
+
+def load_manifest(path: str) -> tuple[dict[str, object], str]:
+    """(the manifest, the SHA-256 of its bytes) from a file; PlantError with a fixed word if it is
+    not one of this version."""
+    try:
+        raw = _read_exact(path)
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, UnicodeError, ValueError, PlantError, RecursionError) as exc:
+        raise PlantError("manifest_unreadable") from exc
+    try:
+        return _check_manifest(data), _sha256(raw)
+    except (TypeError, KeyError, AttributeError) as exc:
+        # a field of the wrong kind, as a hostile file could give
+        raise PlantError("manifest_format") from exc
+
+
+def check_trees(c: Corpus, manifest: dict[str, object]) -> None:
+    """PlantError("trees_changed") unless the corpus is read from trees with the layout the plants
+    were made from."""
+    trees = manifest["trees"]
+    assert isinstance(trees, dict)
+    if trees.get("docs") != tree_digest(c.docset.listing) or trees.get("source") != tree_digest(
+        c.source
+    ):
+        raise PlantError("trees_changed")
+
+
+def read_plant_files(
+    c: Corpus, manifest_dir: str, plant: dict[str, object]
+) -> list[tuple[str, str, bytes]]:
+    """The planted files of one manifest entry as (target, path, bytes), each checked against the
+    hashes in the manifest: the copy must be what was written (``copy_changed``) and the input
+    tree's file must be what it was edited from (``original_changed``)."""
+    roots = {"docs": c.docset.listing.root, "source": c.source.root}
+    out: list[tuple[str, str, bytes]] = []
+    plant_id = plant["id"]
+    files = plant["files"]
+    assert isinstance(plant_id, str) and isinstance(files, list)
+    for f in files:
+        target, rel = f["target"], f["path"]
+        try:
+            data = _read_exact(
+                _inside(manifest_dir, "/".join((COPIES_DIR, *plant_id.split("/"), target, rel)))
+            )
+        except (OSError, PlantError) as exc:
+            raise PlantError("copy_missing") from exc
+        if _sha256(data) != f["after_sha256"]:
+            raise PlantError("copy_changed")
+        try:
+            original = _read_exact(_inside(roots[target], rel))
+        except (OSError, PlantError) as exc:
+            raise PlantError("original_changed") from exc
+        if _sha256(original) != f["before_sha256"]:
+            raise PlantError("original_changed")
+        out.append((target, rel, data))
+    return out
+
+
+@contextmanager
+def overlay_world(
+    c: Corpus, files: Sequence[tuple[str, str, bytes]], tmp_root: str | None = None
+) -> Iterator[tuple[str, str]]:
+    """Like ``temp_world``, with the planted files written over the copies instead of edits applied
+    to them."""
+
+    def write(roots: dict[str, str]) -> None:
+        for target, rel, data in files:
+            try:
+                _write_exact(_inside(roots[target], rel), data)
+            except OSError as exc:
+                raise PlantError(type(exc).__name__) from exc
+
+    with _world(c, {t for t, _, _ in files}, tmp_root, write) as world:
+        yield world
+
+
+def run_manifest_plant(
+    c: Corpus,
+    plant: dict[str, object],
+    files: Sequence[tuple[str, str, bytes]],
+    before: Result,
+    tmp_root: str | None = None,
+) -> Verdict:
+    """Score one planted copy that was read back from a manifest, remove the temporary tree, and
+    judge the change."""
+    with overlay_world(c, files, tmp_root) as (docs, src):
+        after = run_scorer(docs, src, docs_mount=c.mount).result
+    variant = plant["variant"]
+    assert isinstance(variant, str)
+    return judge(ALL_BY_KEY[str(plant["class"])], before, after, variant)
+
+
+@contextmanager
+def scratch_output(tmp_root: str | None = None) -> Iterator[str]:
+    """A new output path inside a temporary directory that is removed on exit: for the one-run path,
+    which plants, scores and forgets (``write_plants`` creates the directory)."""
+    with tempfile.TemporaryDirectory(prefix="dq-planted-out-", dir=tmp_root) as root:
+        yield os.path.join(root, "out")
