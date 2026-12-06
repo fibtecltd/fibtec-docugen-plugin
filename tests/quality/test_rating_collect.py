@@ -594,7 +594,7 @@ def test_nothing_of_the_sessions_is_printed(
     shown = out + err
     for secret in ("acme", "secret-repo", "setting", "value_05", "README", str(tmp_path), "a.py"):
         assert secret not in shown
-    assert re.fullmatch(r"collect: (\w+=\d+ ?)+\n", out)
+    assert re.fullmatch(r"collect: [a-z_]+=[0-9]+( [a-z_]+=[0-9]+)*\n", out)
 
 
 def test_the_collector_edits_nothing_it_reads(tmp_path: Path) -> None:
