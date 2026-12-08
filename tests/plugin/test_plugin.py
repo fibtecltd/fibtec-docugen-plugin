@@ -173,6 +173,9 @@ GROUNDING_RULES = {
     "does not vouch for the documents": (r"Do not say or imply that anyone has checked the documents against the code, that they are right, "
                                          r"that they reflect the repository as it is now, or that they cover everything"),
     "never writes the box's own paths into a document": r"Never write the box's own paths \(`/workspace/src`, `/workspace/out`, `/workspace/work`\) in a document",
+    "cites from the repository root, never a bare file name or a sub-directory path": (
+        r"A citation is a path from the repository root, then a line or a range: `api/routes/var\.py:116-121`\. "
+        r"Never a bare file name \(`var\.py:116-121`\) and never a path from a sub-directory \(`routes/var\.py:116-121`\)"),
     "a clean validator run is not a check of the text": r"clean `docugen-verify` run only means the files are well formed",
     "attributes what the project says about itself": r'Report it as "the project\'s README says \.\.\."',
     "does not adopt the project's claims": r"never adopt it as a description of the documentation",
