@@ -77,6 +77,8 @@ hashes), then `docugen-src tree`. Use the Read tool for file contents. Use `docu
   documents describe, or when the source was taken: the pipeline adds a source snapshot block under that title
   when it packages the documents. Never write, copy or edit such a block, and never start a quotation line with
   the words "Source snapshot".
+- Name files by their path inside the repository (`api/routes/var.py`) and call the source "the repository". Never write the
+  box's own paths (`/workspace/src`, `/workspace/out`, `/workspace/work`) in a document: they mean nothing to the reader.
 - Diagrams use only names (classes, tables, services, routes, states) that exist in the source. Do not invent
   a component to make a picture tidier.
 - A use case diagram is an inference from routes, commands and the README; label it "inferred".
