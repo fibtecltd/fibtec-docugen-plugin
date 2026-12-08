@@ -172,6 +172,7 @@ GROUNDING_RULES = {
     "speaks about the documents only to say what it did": r"say only what you did: what you read, what you did not read, what you could not determine",
     "does not vouch for the documents": (r"Do not say or imply that anyone has checked the documents against the code, that they are right, "
                                          r"that they reflect the repository as it is now, or that they cover everything"),
+    "never writes the box's own paths into a document": r"Never write the box's own paths \(`/workspace/src`, `/workspace/out`, `/workspace/work`\) in a document",
     "a clean validator run is not a check of the text": r"clean `docugen-verify` run only means the files are well formed",
     "attributes what the project says about itself": r'Report it as "the project\'s README says \.\.\."',
     "does not adopt the project's claims": r"never adopt it as a description of the documentation",
