@@ -36,11 +36,12 @@ from __future__ import annotations
 
 import os
 import posixpath
+import re
 import shutil
 import signal
 import stat
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from docugen.verify import pdf_check
@@ -48,9 +49,20 @@ from docugen.verify.manifest import MANIFEST_PATH, MAX_PDF_BYTES, PDF_DIR, list_
 
 MODES = ("none", "each", "combined", "both")
 COMBINED_NAME = "documentation.pdf"
-# The reading order of the combined PDF: the index, the onboarding guide, the architecture overview, the API reference.
-# Any other Markdown document follows, in path order.
+# The reading order of the combined PDF: the index, the onboarding guide, the architecture overview,
+# the API reference. Any other Markdown document follows, in path order. LEAD_ORDER is the canonical
+# file name of each of the four ROLES; a set whose documents have other names
+# (``architecture-overview.md``, ``onboarding-guide.md``, ``api-domain-endpoints.md``) is read by
+# ``document_role``: see there.
 LEAD_ORDER = ("README.md", "onboarding.md", "architecture.md", "api-reference.md")
+ROLES = ("readme", "onboarding", "architecture", "api-reference")   # LEAD_ORDER's, by role
+# How a document came to have its role; a lower number is a stronger reason.
+_BY_NAME, _BY_STEM, _BY_HEADING = 0, 1, 2
+_ROLE_WORDS = (("readme", "readme"), ("onboarding", "onboarding"), ("architecture", "architecture"))
+# The API role's word is read as a whole word: "rapid" and "capital" are not about the API.
+_API_WORDS = frozenset({"api", "apis"})
+_WORD = re.compile(r"[a-z0-9]+")
+HEADING_SCAN_BYTES = 64 * 1024   # how much of a document is read to find its first level-1 heading
 DEFAULT_TOOL = "/usr/local/bin/docugen-pdf"   # next to the box's other wrappers (mmdc, plantuml, docugen-verify)
 TOOL_TIMEOUT_SECONDS = 300
 # The tar the box uploads is capped (``session.MAX_OUTPUT_BYTES``); PDFs are kept only if the whole still fits, with room.
@@ -69,12 +81,134 @@ def parse_mode(value: str | None) -> str:
     return value
 
 
-def document_order(markdown: Iterable[str]) -> list[str]:
-    """The Markdown documents (paths relative to ``docs/``) in reading order: the lead documents that exist, then the rest."""
+def _role_in(text: str) -> str | None:
+    """The role whose word comes first in ``text`` (a file name's stem or a heading), or None.
+
+    ``readme``, ``onboarding`` and ``architecture`` count anywhere in the text
+    (``onboarding-guide``, ``system-architecture``); ``api`` counts as a word of its own
+    (``api-domain-endpoints``, ``rest-api``, ``APIs``). When two roles' words are there, the
+    first one names the document: ``api-architecture`` is the API reference,
+    ``architecture-api`` the architecture overview.
+    """
+    lower = text.lower()
+    best: tuple[int, str] | None = None
+    for role, word in _ROLE_WORDS:
+        at = lower.find(word)
+        if at >= 0 and (best is None or at < best[0]):
+            best = (at, role)
+    for match in _WORD.finditer(lower):
+        if match.group() in _API_WORDS:
+            if best is None or match.start() < best[0]:
+                best = (match.start(), "api-reference")
+            break
+    return None if best is None else best[1]
+
+
+def name_role(document: str) -> tuple[str, int] | None:
+    """The role of a document from its path alone, and how it got it, or None.
+
+    The result is ``(role, _BY_NAME)`` for a canonical file name (``LEAD_ORDER``, at the top of
+    ``docs/``) and ``(role, _BY_STEM)`` for a name whose stem has the role's word
+    (``architecture-overview``). The directories of the path are not read: ``api/users.md`` is
+    a page about the API, not the API reference.
+    """
+    if document in LEAD_ORDER:
+        return ROLES[LEAD_ORDER.index(document)], _BY_NAME
+    name = posixpath.basename(document)
+    role = _role_in(name[:-3] if name.lower().endswith(".md") else name)
+    return None if role is None else (role, _BY_STEM)
+
+
+def document_role(document: str, heading: str | None = None) -> tuple[str, int] | None:
+    """The role of a document (one of ``ROLES``) and how it got it, or None.
+
+    Its name decides (``name_role``); only a name that says nothing leaves it to ``heading``,
+    the text of the document's first level-1 heading, if the caller read one. So a document
+    called ``guide.md`` that starts ``# Architecture overview`` is the architecture overview,
+    and a name always outranks a heading.
+    """
+    found = name_role(document)
+    if found is None and heading is not None:
+        role = _role_in(heading)
+        if role is not None:
+            return role, _BY_HEADING
+    return found
+
+
+def document_order(markdown: Iterable[str], headings: Mapping[str, str] | None = None) -> list[str]:
+    """The Markdown documents (paths relative to ``docs/``) in reading order.
+
+    One document for each role that is there, in the order of ``ROLES`` (the index, the
+    onboarding guide, the architecture overview, the API reference), then the rest in path
+    order. The document that takes a role's place is the one with the strongest reason (its
+    canonical name, then a name that has the role's word, then a first heading that has it),
+    then the one nearest the top of ``docs/``, then the first in path order. A second
+    document of the same role does not lead: it stays among the rest. ``headings`` maps a
+    path to its first level-1 heading, for the documents whose names say nothing
+    (``document_headings`` reads them).
+    """
     present = set(markdown)
-    lead = [name for name in LEAD_ORDER if name in present]
+    given = headings or {}
+    taking: dict[str, tuple[tuple[int, int, str, str], str]] = {}
+    for document in present:
+        found = document_role(document, given.get(document))
+        if found is None:
+            continue
+        role, how = found
+        key = (how, document.count("/"), document.casefold(), document)
+        if role not in taking or key < taking[role][0]:
+            taking[role] = (key, document)
+    lead = [taking[role][1] for role in ROLES if role in taking]
     rest = sorted(present - set(lead), key=lambda name: (name.casefold(), name))
     return lead + rest
+
+
+def first_heading(text: str) -> str | None:
+    """The text of the first level-1 heading (``# Title``) of ``text`` outside a fenced block.
+
+    Only the ``#`` form counts, as for the snapshot block's title (``snapshot.place_block``);
+    closing ``#`` marks are dropped. One pass over the lines.
+    """
+    fence: str | None = None
+    for line in text.splitlines():
+        stripped = line.lstrip(" ")
+        if len(line) - len(stripped) > 3:
+            continue
+        if stripped[:3] in ("```", "~~~"):
+            run = stripped[:len(stripped) - len(stripped.lstrip(stripped[0]))]
+            if fence is None:
+                fence = run
+            elif run[0] == fence[0] and len(run) >= len(fence) and stripped.strip(" `~") == "":
+                fence = None
+            continue
+        if fence is None and stripped[:1] == "#" and stripped[1:2] in (" ", "\t"):
+            title = stripped[1:].strip().rstrip("#").strip()
+            if title:
+                return title
+    return None
+
+
+def document_headings(docs_dir: str, markdown: Iterable[str]) -> dict[str, str]:
+    """The first level-1 heading of each document whose name gives it no role.
+
+    ``markdown`` are paths relative to ``docs_dir``. Only the first ``HEADING_SCAN_BYTES`` of a
+    document are read, from the private copy; a document that cannot be read or has no heading
+    is left out. The heading is a hint for the order, never a reason to fail.
+    """
+    found: dict[str, str] = {}
+    for document in markdown:
+        if name_role(document) is not None:
+            continue
+        try:
+            fd = os.open(os.path.join(docs_dir, *document.split("/")), os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd, "rb") as fh:
+                head = fh.read(HEADING_SCAN_BYTES).decode("utf-8", errors="replace")
+        except OSError:
+            continue
+        title = first_heading(head)
+        if title is not None:
+            found[document] = title
+    return found
 
 
 def single_name(document: str, taken: set[str]) -> str:
@@ -107,9 +241,14 @@ class PrintPlan:
         return out
 
 
-def make_plan(markdown: Iterable[str], mode: str) -> PrintPlan | None:
-    """What to print for ``mode``, or None when there is nothing to print (no mode, or no Markdown document)."""
-    documents = document_order(markdown)
+def make_plan(markdown: Iterable[str], mode: str,
+              headings: Mapping[str, str] | None = None) -> PrintPlan | None:
+    """What to print for ``mode``, or None when there is nothing to print (no mode, or no document).
+
+    ``headings`` is for ``document_order``: the first heading of the documents whose names say
+    nothing of their role.
+    """
+    documents = document_order(markdown, headings)
     if mode == "none" or not documents:
         return None
     taken: set[str] = set()
@@ -239,7 +378,8 @@ def print_documents(mode: str, out_dir: str, work_dir: str, *, source_id: str, g
         if user is not None:
             os.chown(printed, user[0], user[1])
         markdown, total = stage_documents(out_dir, stage)
-        plan = make_plan(markdown, mode)
+        headings = document_headings(os.path.join(stage, "docs"), markdown)
+        plan = make_plan(markdown, mode, headings)
         if plan is None:
             return PrintResult(None, 0, "no-documents")
         args = ["--in", os.path.join(stage, "docs"), "--out", printed, "--source-id", source_id,
