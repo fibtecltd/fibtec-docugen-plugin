@@ -18,7 +18,7 @@ import json
 import os
 import sys
 
-from . import archive_safe, diagram_check, manifest, md_policy, pdf_check, secret_scan, svg_sanitize
+from . import archive_safe, diagram_check, manifest, md_policy, pdf_check, print_fit, secret_scan, svg_sanitize
 from .common import Finding, read_text_limited
 
 
@@ -26,6 +26,10 @@ MARKDOWN_EXT = (".md",)
 SVG_EXT = (".svg",)
 PDF_EXT = (".pdf",)
 DIAGRAM_EXT = (".mmd", ".mermaid", ".puml", ".plantuml", ".pu")
+
+# Advice that is not a finding (``print_fit``): printed in the text output, never counted, never in ``--json``, never in
+# the exit status. A module-level list because ``_run`` returns findings only, and the deliver step does not use this module.
+NOTES: list[str] = []
 
 
 def _files(paths: list[str], exts: tuple[str, ...] | None = None) -> list[str]:
@@ -65,7 +69,11 @@ def _run(args: argparse.Namespace) -> list[Finding]:
     if args.cmd == "svg":
         for p in _files(args.paths, SVG_EXT):
             with open(p, "rb") as fh:
-                findings.extend(svg_sanitize.check_svg(fh.read(svg_sanitize.MAX_BYTES + 1), p))
+                data = fh.read(svg_sanitize.MAX_BYTES + 1)
+            found = svg_sanitize.check_svg(data, p)
+            findings.extend(found)
+            if not found:  # advice about a diagram that is otherwise fine; it is never a finding
+                NOTES.extend(print_fit.fit_notes(data, p))
         return findings
     if args.cmd == "pdf":
         for p in _files(args.paths, PDF_EXT):
@@ -107,6 +115,7 @@ def main(argv: list[str] | None = None) -> int:
             sp.add_argument("--allow-pdf", action="store_true",
                             help="accept the PDFs the box prints under docs/pdf/ (only for a session that asked for them)")
     args = ap.parse_args(argv)
+    NOTES.clear()
     try:
         findings = _run(args)
     except (OSError, ValueError) as exc:
@@ -117,7 +126,11 @@ def main(argv: list[str] | None = None) -> int:
     else:
         for f in findings:
             print(f)
+        for note in NOTES:
+            print(note)
         print(f"{len(findings)} finding(s)" if findings else "clean")
+        if NOTES:
+            print(f"{len(NOTES)} note(s): advice about how the PDF prints, not findings; they do not change the exit status")
     return 1 if findings else 0
 
 

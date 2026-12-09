@@ -19,7 +19,8 @@ docugen-verify secrets docs/
 ```
 
 Run all four from `/workspace/out`. Each prints one line per finding (`path:line: [rule] message`) and then
-either `clean` or the number of findings. A finding never contains the secret it found.
+either `clean` or the number of findings. A finding never contains the secret it found. `svg` can also print
+notes, which are advice and not findings (see "Notes are advice" below).
 
 | Check | What it refuses |
 |---|---|
@@ -27,6 +28,20 @@ either `clean` or the number of findings. A finding never contains the secret it
 | `svg` | scripts, `foreignObject`, remote references, event handlers, DOCTYPE and entities |
 | `diagram --render` | forbidden constructs in Mermaid and PlantUML sources, unsupported diagram types, and anything the renderer reports as a syntax error |
 | `secrets` | token, key and password shapes |
+
+## Notes are advice
+
+`docugen-verify svg` can print a line that starts with `note`, before the `clean` line or the count. A note is
+advice about how the PDF will look. It is not a finding: it does not change the exit status, the count or `clean`,
+and no session or delivery fails because of it.
+
+| Note | What it says | What to do |
+|---|---|---|
+| `prints-in-parts` | The printer keeps the text of a diagram at 7 pt or more. This diagram is too big for one page at that size, so the PDF prints it in parts, one page each, and every cut goes through boxes and labels. The note gives the sizes that print whole. | Split the diagram into two that each fit, or shorten its labels and leave out what the text next to it already says. Render again with `mmdc` or `plantuml`. |
+
+Act on a note while you still have rounds left. Keep every name as the source spells it: shorten the words
+around a name, never the name. If the diagram is still too big, leave it: it is delivered as it is. Do not
+remove a fact that the text relies on, and do not weaken a check, to get rid of a note.
 
 ## Repair loop
 

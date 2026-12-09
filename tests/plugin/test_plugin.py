@@ -243,3 +243,19 @@ def test_the_claim_detector_finds_a_claim_and_leaves_a_prohibition_alone() -> No
         "These documents are complete and up to date."]
     assert unqualified_claims("Never say that the documents are accurate. Do not claim that every statement carries a citation.") == []
     assert unqualified_claims("Write what you read and what you could not determine.") == []
+
+
+# ── the note about a diagram that the PDF would cut (docugen.verify.print_fit) ─────────────────────────────────────
+VERIFY_SKILL = ROOT / "skills" / "docugen-verify" / "SKILL.md"
+
+
+def test_the_verify_skill_says_that_a_note_is_advice_and_what_to_do_about_it() -> None:
+    text = VERIFY_SKILL.read_text()
+    assert "prints-in-parts" in text and "It is not a finding" in text
+    assert "does not change the exit status" in text and "no session or delivery fails because of it" in text
+    assert "never the name" in text  # the names of the source stay as they are when a diagram is shortened
+
+
+def test_the_session_skill_tells_the_writer_to_draw_for_one_page_and_where_the_note_comes_from() -> None:
+    text = SESSION_SKILL.read_text()
+    assert "Draw for one page" in text and "prints-in-parts" in text and "docugen-verify svg" in text
