@@ -96,6 +96,12 @@ One source file and one rendered file side by side, same name: `docs/diagrams/se
 | Class, ERD, sequence, state, flowchart | Mermaid (`classDiagram`, `erDiagram`, `sequenceDiagram`, `stateDiagram-v2`, `flowchart`) | `.mmd` |
 | Component or architecture, deployment, activity, use case | PlantUML, `@startuml ... @enduml` | `.puml` |
 
+Draw for one page. The PDF printer keeps the text of a diagram at 7 pt or more and cuts a diagram that is too big
+into parts, so prefer two small diagrams to one big one: a sequence diagram with many participants and long
+labels, or one deployment diagram of everything, is cut across pages. `docugen-verify svg` prints a
+`prints-in-parts` note for a diagram that will be cut, with the sizes that print whole (see the `docugen-verify`
+skill).
+
 The validators refuse, in Mermaid: `click`, `%%{init}%%` or front-matter configuration, HTML tags in labels,
 other diagram types. In PlantUML: `!include`, `!includeurl`, `!import`, `!theme`, `%getenv`, file functions,
 `<img>`, external links, and any block other than a single `@startuml`.
