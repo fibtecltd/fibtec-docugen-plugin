@@ -1,6 +1,6 @@
 """Advice, not a rule: would the PDF printer print this diagram in parts?
 
-The printer (``docugen/render/pdf`` in the box image, ``lib/figures.mjs``) keeps the text of a diagram at 7 pt or
+The printer (in the box image) keeps the text of a diagram at 7 pt or
 more. A diagram too big for a page at that size is cut into parts, one page each, and a cut goes through boxes,
 labels and connectors wherever it falls. A diagram that is small enough is printed whole. This module tells the
 writer which of the two a rendered SVG will be, while there is still time to split the diagram or shorten its labels.
@@ -9,7 +9,7 @@ It is a NOTE and never a finding: a diagram that is cut is still delivered, so n
 delivery. ``fit_notes`` is called by the ``svg`` command of ``docugen.verify`` for the writer's benefit; the deliver
 step calls ``svg_sanitize`` directly and does not see it.
 
-The numbers and the rule are the printer's, ported from ``figures.mjs`` (``planFigure``), and must move with it. One
+The numbers and the rule are the printer's, ported from the printer's ``planFigure``, and must move with it. One
 difference: the printer asks a browser how large the text is DRAWN, and this module cannot, so it reads the size the
 SVG declares (Mermaid: the font size of its root rule; PlantUML: the median of its ``font-size`` attributes). The SVG
 is the writer's output and may be hostile: every pattern here is linear in the length of the text.
@@ -67,7 +67,7 @@ class Plan:
 
 
 def _root_tag_body(text: str) -> str | None:
-    """The text between ``<svg`` and the ``>`` that ends the root tag, in one pass (see figures.mjs rootTagBody)."""
+    """The text between ``<svg`` and the ``>`` that ends the root tag, in one pass (see the printer's rootTagBody)."""
     match = _SVG_START.search(text)
     if match is None:
         return None
@@ -162,7 +162,7 @@ def _tiles_at(width: float, height: float, box: tuple[float, float], scale: floa
 
 def _best_scale(width: float, height: float, box: tuple[float, float], min_scale: float, ceiling: float,
                 overlap: float) -> tuple[float, int]:
-    """The part count at the least scale, and the largest scale at which it is the same (figures.mjs bestScale)."""
+    """The part count at the least scale, and the largest scale at which it is the same (the printer's bestScale)."""
     cols, rows = _tiles_at(width, height, box, min_scale, overlap)
     least = cols * rows
     low, high = min_scale, max(ceiling, min_scale)
@@ -182,7 +182,7 @@ def _best_scale(width: float, height: float, box: tuple[float, float], min_scale
 
 
 def plan_figure(svg_text: str) -> Plan | None:
-    """What the printer does with this SVG (figures.mjs ``planFigure``), or None when it leaves the figure as it is."""
+    """What the printer does with this SVG (the printer's ``planFigure``), or None when it leaves the figure as it is."""
     geo = read_geometry(svg_text)
     if geo is None:
         return None

@@ -19,7 +19,7 @@ Printing is an extra, not the product. If it cannot be done (the tool is not in 
 file is not acceptable, the output would be too big) the session still delivers the documents, and the ``OUTPUT`` line says
 that no PDF was made and why, in one fixed word. The documents were paid for; losing them over a PDF would be the wrong trade.
 
-The contract with the printer, which ``docugen/bin/docugen-pdf`` of the box image implements::
+The contract with the printer, which the box image's ``docugen-pdf`` implements::
 
     docugen-pdf --in DIR --out DIR --source-id TEXT --generated-at RFC3339 --generator-version TEXT
                 --doc PATH [--doc PATH ...]      the Markdown documents under DIR, in reading order
@@ -27,7 +27,7 @@ The contract with the printer, which ``docugen/bin/docugen-pdf`` of the box imag
                 [--single PATH=NAME.pdf ...]     one PDF of one document
 
 It writes exactly the files it was asked for into ``--out`` and prints nothing that matters: its output is discarded. In the
-box image it is ``/usr/local/bin/docugen-pdf``, a wrapper in ``claude-docker-ecs`` (``docugen/bin/``).
+box image it is ``/usr/local/bin/docugen-pdf``.
 
 Standard library only.
 """

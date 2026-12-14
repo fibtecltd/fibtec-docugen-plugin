@@ -1,6 +1,6 @@
 """The advice about diagrams the PDF printer would cut (docugen.verify.print_fit).
 
-The golden numbers below are what ``planFigure`` of the printer (claude-docker-ecs, docugen/render/pdf/lib/figures.mjs) answers for
+The golden numbers below are what the printer's ``planFigure`` answers for
 the same SVG text, read on 2026-12-09. The port also agreed with the printer's part count on 73 distinct SVGs of real deliveries
 (Mermaid and PlantUML, text measured in a browser); this file holds the cases that need no browser.
 """
