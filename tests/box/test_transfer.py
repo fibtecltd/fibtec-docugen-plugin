@@ -65,7 +65,7 @@ def reply(handler: BaseHTTPRequestHandler, status: int, body: bytes = b"", heade
 # ── which URLs are acceptable ───────────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("url", [
-    f"https://docugen-pilot-sessiondata.s3.eu-west-1.amazonaws.com/source/t/s/source.tar?X-Amz-Signature={SECRET}",
+    f"https://example-bucket.s3.eu-west-1.amazonaws.com/source/t/s/source.tar?X-Amz-Signature={SECRET}",
     "https://s3.eu-west-1.amazonaws.com/bucket/key",
     "https://BUCKET.S3.EU-WEST-1.AMAZONAWS.COM/key",
     "http://127.0.0.1:8080/x", "http://localhost/x", "http://[::1]:8080/x",

@@ -13,5 +13,5 @@ supervisor, so a Claude Code upgrade that renames a field the supervisor relies 
 | `max-turns.jsonl` | `--max-turns 2` with an agent that never stops calling tools | 1 | `is_error: true`, `subtype: "error_max_turns"`, `terminal_reason: "max_turns"` |
 | `max-budget.jsonl` | `--max-budget-usd 0.01` with a reported usage far above it; the agent had said `STATUS: DONE` | 1 | `is_error: true`, `subtype: "error_max_budget_usd"`, `terminal_reason: "budget_exhausted"` |
 
-Standard error was empty in all five. The image's smoke test (`claude-docker-ecs`, `scripts/ci/smoke-docugen.sh`)
+Standard error was empty in all five. The box image's own smoke test
 runs the same shapes through the real `claude` in the real image.

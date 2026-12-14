@@ -41,7 +41,7 @@ later; nothing is downloaded or built but the locked wheels).
 launcher, `uvx docugen-mcp==0.1.0`) is not run by the plugin any more and is not maintained; its publish workflow is gone.
 
 **It shares nothing with the box.** The box image takes exactly two paths of this repository, pinned by commit: `plugins/docugen-box`
-and `docugen/` (`plugins-closed.lock` and `docugen/libs.lock` in `claude-docker-ecs`, read 2026-12-04). Nothing under
+and `docugen/` (pinned by commit in the box image's own lock files, read 2026-12-04). Nothing under
 `plugins/fibtec-docugen/` or `.claude-plugin/` is on those paths, and the marketplace lists `fibtec-docugen` only (a test in
 `tests/plugin_docugen/` holds that).
 
@@ -84,7 +84,7 @@ docugen-src grep 'class \w+' --glob '*.py' -C 1
 | `secret_scan` | secret-shaped strings in text: find (with a redacted preview) or redact, before anything reaches a model and again before delivery |
 | `md_policy` | whether generated Markdown is inert: no raw HTML but a few attribute-free tags, no remote images, only safe link schemes and in-repository relative paths, no bidirectional or hidden characters; and `docs/README.md` may not claim that every statement is cited (`readme-citation-claim`) |
 | `svg_sanitize` | allowlist rebuild of rendered SVG: no scripts, `foreignObject`, remote references, event handlers, DOCTYPE or entities |
-| `print_fit` | advice, never a finding: whether the PDF printer (`docugen/render/pdf`, `lib/figures.mjs`, in the box image) would print a rendered SVG in parts, which it does when the diagram is too big for a page at 7 pt of text. Ported from the printer's `planFigure`, reading the text size the SVG declares; it agreed with the printer's part count on 73 distinct SVGs of real deliveries. `python3 -P -m docugen.verify svg docs/` prints a `note [prints-in-parts]` line, outside `--json`, with no effect on the exit status; the deliver step calls `svg_sanitize` and never sees it |
+| `print_fit` | advice, never a finding: whether the PDF printer of the box image would print a rendered SVG in parts, which it does when the diagram is too big for a page at 7 pt of text. Ported from the printer's `planFigure`, reading the text size the SVG declares; it agreed with the printer's part count on 73 distinct SVGs of real deliveries. `python3 -P -m docugen.verify svg docs/` prints a `note [prints-in-parts]` line, outside `--json`, with no effect on the exit status; the deliver step calls `svg_sanitize` and never sees it |
 | `diagram_check` | Mermaid and PlantUML source policy (no includes, URLs, environment access, `click`, security directives; supported types only) and a render check through the installed tool |
 | `manifest` | the shape of the output (`docs/**` only, fixed extensions, no symlinks or executable bits) and its provenance manifest (commit or archive hash, tools, document and source hashes). PDFs are accepted only when asked for (`allow_pdf`), directly under `docs/pdf/` |
 | `pdf_check` | a fail-closed scan of a PDF's bytes: no JavaScript, launch or submit actions, attachments, forms, media, encryption or object streams (names are decoded first, so `/J#61vaScript` is found), every stream's `/Length` exact with no `endstream` or `endobj` inside it, links only to http or https addresses, size and page caps, and a time that grows with the size of the file (a file built so that its links must be read again and again is refused as `pdf-complexity`) |
@@ -114,7 +114,7 @@ documents, and through the whole old `check_markdown`. 120 KB of `[a](` took abo
 0.02 s now, and 2 MiB of it takes under a second; a document of 2 MiB of nothing but blank lines takes about 2 s (a fixed cost
 per line, as before).
 **The pin is not moved by this change.** The box and the delivery step run the commit named in the two `libs.lock` files
-(`fibtec-docugen` and `claude-docker-ecs`); they keep running the old patterns until the owner moves both locks to a commit that
+(the delivery service's and the box image's); they keep running the old patterns until the owner moves both locks to a commit that
 holds this change and re-runs the contract tests.
 
 ### The supervisor: `docugen/box`
@@ -221,7 +221,7 @@ allowed. After the agent has stopped, trusted code does the printing:
 
 1. The agent's documents (`docs/**`, regular files only, read without following a link) are copied into a private tree that
    the printer can read and cannot change.
-2. The printer, `docugen-pdf` (in the box image: Chromium and a Markdown renderer, see `claude-docker-ecs`), runs as the
+2. The printer, `docugen-pdf` (in the box image: Chromium and a Markdown renderer), runs as the
    unprivileged user with an empty environment, a time limit, and exactly one place to write. It is told what to print:
 
    ```
